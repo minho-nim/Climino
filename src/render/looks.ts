@@ -94,7 +94,8 @@ export function readLook(): Look | null {
 /** 시안을 켜고, 매 프레임 부를 함수를 돌려준다. */
 export function installLook(look: Look, renderer: THREE.WebGLRenderer, world: World, climber: Climber): () => void {
   const def = LOOKS[look === 'flat2d' ? 'clay' : look];
-  document.body.dataset.look = look === 'flat2d' ? 'clay' : look;
+  // 2D 시안은 지금 메뉴·버튼(만화풍 화면 글자)을 그대로 쓴다
+  if (look !== 'flat2d') document.body.dataset.look = look;
   const draw2d = look === 'flat2d' ? installFlat2d(world, climber) : null;
   renderer.toneMapping = def.tone;
   renderer.toneMappingExposure = def.exposure;

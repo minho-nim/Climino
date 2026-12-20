@@ -150,7 +150,7 @@ export function installFlat2d(world: World, climber: Climber): () => void {
       }
     }
     // 높이 표시
-    ctx.font = `500 ${Math.max(11, 0.16 * s)}px "IBM Plex Sans KR", sans-serif`;
+    ctx.font = `${Math.max(12, 0.18 * s)}px Jua, sans-serif`;
     ctx.textBaseline = 'middle';
     for (let y = Math.ceil(Math.max(1, yBottom) / 5) * 5; y <= yTop; y += 5) {
       ctx.fillStyle = C.sideEdge;
@@ -250,14 +250,22 @@ export function installFlat2d(world: World, climber: Climber): () => void {
       ctx.arc(cx, cy, Math.max(1.2, 0.018 * s), 0, Math.PI * 2);
       ctx.fill();
       if (h.kind === 'top') {
-        const tw = 0.42 * s;
-        const th = 0.2 * s;
-        ctx.fillStyle = C.ink;
-        ctx.fillRect(cx - tw / 2, cy + ry * s + 0.08 * s, tw, th);
-        ctx.fillStyle = '#fff';
-        ctx.font = `700 ${0.13 * s}px "IBM Plex Sans KR", sans-serif`;
+        // 지금 화면과 같은 분홍 스티커(남색 테두리)
+        const tw = 0.5 * s;
+        const th = 0.24 * s;
+        const tx = cx - tw / 2;
+        const ty = cy + ry * s + 0.08 * s;
+        ctx.fillStyle = '#ff4f9a';
+        ctx.strokeStyle = '#241a3a';
+        ctx.lineWidth = Math.max(2, 0.03 * s);
+        ctx.beginPath();
+        ctx.roundRect(tx, ty, tw, th, th / 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff6e6';
+        ctx.font = `${0.16 * s}px Jua, sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillText('TOP', cx, cy + ry * s + 0.08 * s + th / 2);
+        ctx.fillText('TOP', cx, ty + th / 2 + 1);
         ctx.textAlign = 'left';
       }
     }
