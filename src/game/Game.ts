@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
 import { ROUTE, WALL } from '../config';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
@@ -68,7 +69,8 @@ function safeStorage(): Storage | null {
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly world = new World();
-  private readonly climber = new Climber();
+  private readonly climber = new Climber(this.world.toonGradient);
+  private outline!: OutlineEffect;
   private readonly sfx = new Sfx();
   private readonly loop: Loop;
   private readonly storage = safeStorage();
@@ -107,7 +109,11 @@ export class Game {
     this.renderer = createRenderer(canvas);
     this.world.scene.add(this.climber.group);
     this.bests = loadBests(this.storage);
-    this.loop = new Loop((dt) => this.update(dt), () => this.renderer.render(this.world.scene, this.world.camera));
+    // 만화 외곽선: 남색 잉크, 화면 크기에 비례한 두께
+    this.outline = new OutlineEffect(this.renderer, { defaultThickness: 0.009, defaultColor: [0.09, 0.06, 0.17] });
+    this.loop = new Loop((dt) => this.update(dt), () => this.outline.render(this.world.scene, this.world.camera));
+    // Jua 글꼴이 늦게 오면 벽의 높이 스티커를 다시 그린다
+    void document.fonts?.load('64px Jua').then(() => this.world.resetMarkers()).catch(() => undefined);
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     this.bindUi();

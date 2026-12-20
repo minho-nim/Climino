@@ -1,3 +1,4 @@
+import '@fontsource/jua';
 import './styles.css';
 import { Game } from './game/Game';
 

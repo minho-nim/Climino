@@ -15,6 +15,7 @@
     "balance": "node tests/unit/balance.mjs"
   },
   "dependencies": {
+    "@fontsource/jua": "^5.3.1",
     "three": "^0.184.0"
   },
   "devDependencies": {

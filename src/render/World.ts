@@ -1,48 +1,82 @@
 import * as THREE from 'three';
 import { WALL } from '../config';
-import { difficultyAt, type Hold } from '../logic/wall';
+import type { Hold } from '../logic/wall';
 import { createSeededRandom } from '../utils/random';
-import { createLabelTexture, createRockTexture, createSoftDotTexture } from './textures';
+import {
+  CITY_H,
+  createCityTexture,
+  createPlywoodTexture,
+  createSoftDotTexture,
+  createStickerTexture,
+  createToonGradient,
+  INK,
+} from './textures';
 
-const TILE_H = 12; // 첨탑 한 조각 높이(바위 결 주기와 같아야 이어진다)
-const SPIRE_W = 9.6;
+const TILE_H = 12; // 타워 한 조각 높이(층 2개). 합판 무늬 2.4m의 배수라 이어진다.
+const FLOOR_H = 6; // 층 높이: 보·조명·창문 간격
+const WALL_W = 9.2; // 합판 벽 폭(플레이 폭 8m + 테두리)
+const ROOM_D = 18; // 옆벽 깊이(카메라 쪽으로)
 const HOLD_Z = 0.12;
 
 const SKY = {
-  duskTop: new THREE.Color('#3b2a6b'),
-  duskBottom: new THREE.Color('#ff9a62'),
-  nightTop: new THREE.Color('#05061a'),
-  nightBottom: new THREE.Color('#2b2160'),
+  duskTop: new THREE.Color('#6a5acd'),
+  duskBottom: new THREE.Color('#ffb38a'),
+  nightTop: new THREE.Color('#0b0d2b'),
+  nightBottom: new THREE.Color('#2e2a6b'),
+  buildingDusk: new THREE.Color('#6a4c8f'),
+  buildingNight: new THREE.Color('#1a1638'),
 };
 
-function spireDepth(x: number, y: number): number {
-  // 세로 주기 TILE_H로 이어지는 바위 굴곡 + 가장자리는 뒤로 둥글게 말림
-  const k = (Math.PI * 2) / TILE_H;
-  let z = Math.sin(y * k * 3 + x * 1.7) * 0.05 + Math.sin(y * k * 7 - x * 2.3) * 0.03 + Math.sin(x * 4.1 + y * k * 2) * 0.03;
-  const edge = Math.abs(x) - (WALL.halfWidth + 0.2);
-  if (edge > 0) z -= edge * edge * 1.6;
-  return z - 0.05;
+const HOLD_COLORS: Record<Hold['kind'], string> = {
+  jug: '#35d0a5',
+  crimp: '#ffc31f',
+  top: '#ff4f9a',
+};
+
+const noOutline = (m: THREE.Material): THREE.Material => {
+  m.userData.outlineParameters = { visible: false };
+  return m;
+};
+
+/** 울퉁불퉁한 공(홀드 몸통). 같은 시드면 같은 모양. */
+function lumpySphere(radius: number, seed: number, scale: [number, number, number]): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius, 14, 10);
+  const pos = geo.attributes.position;
+  const rng = createSeededRandom(seed);
+  const a = rng() * 6;
+  const b = rng() * 6;
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const k = 1 + Math.sin(x * 9 + a) * 0.08 + Math.sin(y * 11 + b) * 0.07;
+    pos.setXYZ(i, x * k * scale[0], y * k * scale[1], z * k * scale[2]);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export class World {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 400);
-  private readonly sun = new THREE.DirectionalLight('#ffd2a1', 2.6);
-  private readonly hemi = new THREE.HemisphereLight('#ffd9b8', '#3a2850', 1.35);
-  private readonly skyMat: THREE.ShaderMaterial;
-  private readonly stars: THREE.Points;
-  private readonly tiles: THREE.Mesh[] = [];
-  private readonly holdMeshes = new Map<number, THREE.Mesh>();
-  private readonly holdGeo: Record<Hold['kind'], THREE.BufferGeometry>;
+  readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300);
+  private readonly gradient = createToonGradient();
+  private readonly sun = new THREE.DirectionalLight('#fff1d6', 2.4);
+  private readonly hemi = new THREE.HemisphereLight('#fff4e0', '#6b5fa0', 1.25);
+  private readonly windowMat: THREE.ShaderMaterial;
+  private readonly lampMat: THREE.MeshBasicMaterial;
+  private readonly tiles: THREE.Group[] = [];
+  private readonly holdMeshes = new Map<number, THREE.Group>();
+  private readonly holdGeo: Record<Hold['kind'], THREE.BufferGeometry[]>;
   private readonly holdMat: Record<Hold['kind'], THREE.Material>;
+  private readonly boltGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.04, 8);
+  private readonly boltMat = noOutline(new THREE.MeshBasicMaterial({ color: '#3a3550' }));
+  private readonly topTape: THREE.Sprite;
   private readonly markers = new Map<number, THREE.Group>();
   private readonly bestLine: THREE.Group;
-  private bestLabelMat: THREE.SpriteMaterial;
   private readonly rings: THREE.Mesh[] = [];
   private readonly ringMat: THREE.MeshBasicMaterial;
   private readonly dynoRingMat: THREE.MeshBasicMaterial;
   private readonly puffs: { sprite: THREE.Sprite; vel: THREE.Vector3; life: number }[] = [];
-  private readonly clouds: THREE.Sprite[] = [];
   private readonly camTarget = new THREE.Vector3(0, 2, 0);
   private shake = 0;
   private time = 0;
@@ -50,9 +84,9 @@ export class World {
   private readonly wallPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HOLD_Z);
 
   constructor() {
-    this.scene.fog = new THREE.Fog('#2b2160', 40, 140);
+    this.scene.background = SKY.duskBottom.clone();
 
-    this.sun.position.set(-6, 8, 9);
+    this.sun.position.set(-4, 9, 10);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1024, 1024);
     const sc = this.sun.shadow.camera;
@@ -62,197 +96,251 @@ export class World {
     sc.bottom = -8;
     sc.near = 1;
     sc.far = 40;
-    this.sun.shadow.bias = -0.0015;
+    this.sun.shadow.bias = -0.002;
     this.scene.add(this.sun, this.sun.target, this.hemi);
 
-    // 하늘: 높이에 따라 노을 → 밤
-    this.skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
+    // 창문: 창밖 도시와 하늘(낮은 층은 건물, 높을수록 하늘). 밤엔 불빛·별.
+    const city = createCityTexture();
+    this.windowMat = new THREE.ShaderMaterial({
       uniforms: {
-        top: { value: SKY.duskTop.clone() },
-        bottom: { value: SKY.duskBottom.clone() },
+        city: { value: city },
+        skyTop: { value: SKY.duskTop.clone() },
+        skyBottom: { value: SKY.duskBottom.clone() },
+        building: { value: SKY.buildingDusk.clone() },
+        night: { value: 0 },
+        cityH: { value: CITY_H },
       },
-      vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader:
-        'uniform vec3 top; uniform vec3 bottom; varying vec3 vP; void main(){ float t = smoothstep(-0.25, 0.7, vP.y); gl_FragColor = vec4(mix(bottom, top, t), 1.0); }',
+      vertexShader: `
+        varying vec2 vUv; varying vec3 vW;
+        void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `
+        uniform sampler2D city; uniform vec3 skyTop; uniform vec3 skyBottom; uniform vec3 building; uniform float night; uniform float cityH;
+        varying vec2 vUv; varying vec3 vW;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+        void main(){
+          float sky = clamp((vW.y / 160.0) + vUv.y * 0.15, 0.0, 1.0);
+          vec3 col = mix(skyBottom, skyTop, sky);
+          vec2 cell = floor(vec2(vUv.x * 40.0, vW.y * 6.0));
+          col += step(0.985, hash(cell + sign(vW.x) * 17.0)) * night * vec3(1.0, 0.95, 0.8);
+          float floorIdx = floor(vW.y / 6.0);
+          float u = fract(vUv.x * 0.45 + fract(floorIdx * 0.37) + (vW.x > 0.0 ? 0.5 : 0.0));
+          float baseY = floorIdx * 6.0;
+          vec4 m = texture2D(city, vec2(u, clamp(baseY / cityH + vUv.y * 0.55, 0.0, 1.0)));
+          if (m.r > 0.5) {
+            col = building + m.g * (0.2 + 0.8 * night) * vec3(1.0, 0.82, 0.35);
+          }
+          if (fract((vUv.x + vUv.y) * 1.6) < 0.06) col = mix(col, vec3(1.0), 0.25);
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
     });
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(300, 32, 16), this.skyMat);
-    sky.frustumCulled = false;
-    sky.renderOrder = -1;
-    this.scene.add(sky);
+    noOutline(this.windowMat);
+    this.lampMat = new THREE.MeshBasicMaterial({ color: '#fff2b3' });
 
-    const rng = createSeededRandom(3);
-    const starPos: number[] = [];
-    for (let i = 0; i < 700; i += 1) {
-      const u = rng() * Math.PI * 2;
-      const v = rng() * 0.9 + 0.05;
-      const r = 280;
-      starPos.push(Math.cos(u) * Math.sqrt(1 - v * v) * r, v * r, Math.sin(u) * Math.sqrt(1 - v * v) * r);
-    }
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
-    this.stars = new THREE.Points(
-      starGeo,
-      new THREE.PointsMaterial({ color: '#fff6d8', size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0, fog: false }),
-    );
-    this.stars.frustumCulled = false;
-    this.scene.add(this.stars);
+    this.buildTower();
+    this.buildFloor();
 
-    this.buildSpire();
-    this.buildGround(rng);
-    this.buildClouds(rng);
-
-    // 홀드: 종류마다 모양·색이 다르다(색만이 아니라 크기·모양으로도 구분)
-    const jug = new THREE.DodecahedronGeometry(0.2, 0);
-    jug.scale(1.35, 0.85, 0.75);
-    const crimp = new THREE.DodecahedronGeometry(0.15, 0);
-    crimp.scale(1.6, 0.62, 0.7);
-    const top = new THREE.OctahedronGeometry(0.24, 0);
-    top.scale(1, 1.15, 0.7);
-    this.holdGeo = { jug, crimp, top };
-    this.holdMat = {
-      jug: new THREE.MeshStandardMaterial({ color: '#3fc27e', roughness: 0.55, flatShading: true }),
-      crimp: new THREE.MeshStandardMaterial({ color: '#ff8a3d', roughness: 0.5, flatShading: true }),
-      top: new THREE.MeshStandardMaterial({ color: '#f5c542', emissive: '#a36d00', emissiveIntensity: 0.6, metalness: 0.4, roughness: 0.3, flatShading: true }),
+    const g = this.gradient;
+    this.holdGeo = {
+      jug: [0, 1, 2, 3].map((s) => lumpySphere(0.2, 10 + s, [1.3, 0.95, 0.7])),
+      crimp: [0, 1, 2].map((s) => lumpySphere(0.15, 30 + s, [1.75, 0.5, 0.7])),
+      top: [lumpySphere(0.25, 50, [1.25, 1.1, 0.8])],
     };
+    this.holdMat = {
+      jug: new THREE.MeshToonMaterial({ color: HOLD_COLORS.jug, gradientMap: g }),
+      crimp: new THREE.MeshToonMaterial({ color: HOLD_COLORS.crimp, gradientMap: g }),
+      top: new THREE.MeshToonMaterial({ color: HOLD_COLORS.top, gradientMap: g, emissive: '#5a0f33' }),
+    };
+    this.topTape = new THREE.Sprite(
+      noOutline(new THREE.SpriteMaterial({ map: createStickerTexture('TOP', '#ff4f9a', '#fff6e6'), depthWrite: false })) as THREE.SpriteMaterial,
+    );
+    this.topTape.scale.set(1.0, 0.44, 1);
+    this.topTape.visible = false;
+    this.scene.add(this.topTape);
 
-    this.ringMat = new THREE.MeshBasicMaterial({ color: '#f4efe6', transparent: true, opacity: 0.85, depthWrite: false });
-    this.dynoRingMat = new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.55, depthWrite: false });
-    const ringGeo = new THREE.RingGeometry(0.3, 0.36, 32);
+    this.ringMat = noOutline(new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95, depthWrite: false })) as THREE.MeshBasicMaterial;
+    this.dynoRingMat = noOutline(new THREE.MeshBasicMaterial({ color: '#ffd23f', transparent: true, opacity: 0.8, depthWrite: false })) as THREE.MeshBasicMaterial;
+    const ringGeo = new THREE.RingGeometry(0.3, 0.38, 32);
+    const ringBack = noOutline(new THREE.MeshBasicMaterial({ color: INK, transparent: true, opacity: 0.55, depthWrite: false }));
+    const ringBackGeo = new THREE.RingGeometry(0.27, 0.41, 32);
     for (let i = 0; i < 40; i += 1) {
       const ring = new THREE.Mesh(ringGeo, this.ringMat);
+      const back = new THREE.Mesh(ringBackGeo, ringBack);
+      back.position.z = -0.005;
+      ring.add(back);
       ring.visible = false;
-      ring.position.z = HOLD_Z + 0.02;
       this.rings.push(ring);
       this.scene.add(ring);
     }
 
-    this.bestLabelMat = new THREE.SpriteMaterial({ map: createLabelTexture('최고', '#f5c542'), transparent: true, depthWrite: false });
+    // 최고 기록: 분홍 테이프 + "최고" 스티커
     this.bestLine = new THREE.Group();
-    const line = new THREE.Mesh(
-      new THREE.PlaneGeometry(SPIRE_W - 1, 0.05),
-      new THREE.MeshBasicMaterial({ color: '#f5c542', transparent: true, opacity: 0.8, depthWrite: false }),
+    const tape = new THREE.Mesh(
+      new THREE.PlaneGeometry(WALL_W - 0.6, 0.07),
+      noOutline(new THREE.MeshBasicMaterial({ color: '#ff4f9a', transparent: true, opacity: 0.9, depthWrite: false })),
     );
-    line.position.z = 0.2;
-    const label = new THREE.Sprite(this.bestLabelMat);
-    label.scale.set(1.6, 0.6, 1);
-    label.position.set(-WALL.halfWidth + 0.5, 0.35, 0.3);
-    this.bestLine.add(line, label);
+    tape.position.z = 0.03;
+    const label = new THREE.Sprite(
+      noOutline(new THREE.SpriteMaterial({ map: createStickerTexture('최고', '#ff4f9a', '#fff6e6'), depthWrite: false })) as THREE.SpriteMaterial,
+    );
+    label.scale.set(1.1, 0.48, 1);
+    label.position.set(-WALL.halfWidth + 0.4, 0.3, 0.1);
+    this.bestLine.add(tape, label);
     this.bestLine.visible = false;
     this.scene.add(this.bestLine);
 
     const dot = createSoftDotTexture();
     for (let i = 0; i < 40; i += 1) {
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: '#f4efe6', transparent: true, depthWrite: false, opacity: 0 }));
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: '#ffffff', transparent: true, depthWrite: false, opacity: 0 }));
       sprite.visible = false;
       this.puffs.push({ sprite, vel: new THREE.Vector3(), life: 0 });
       this.scene.add(sprite);
     }
   }
 
-  private buildSpire(): void {
-    const texture = createRockTexture();
-    texture.repeat.set(1.5, 2);
-    const mat = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.92, color: '#f0d2bc' });
-    const geo = new THREE.PlaneGeometry(SPIRE_W + 2, TILE_H, 60, 72);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i += 1) {
-      const x = pos.getX(i);
-      const y = pos.getY(i) + TILE_H / 2; // 조각 안 높이 0~TILE_H
-      pos.setZ(i, spireDepth(x, y));
-    }
-    geo.translate(0, TILE_H / 2, 0);
-    geo.computeVertexNormals();
+  /** 타워 한 조각(12m): 합판 벽 + 테두리 기둥 + 양옆 벽 + 창문 + 보·조명. 카메라를 따라 돌려 쓴다. */
+  private buildTower(): void {
+    const g = this.gradient;
+    const ply = createPlywoodTexture();
+    ply.repeat.set(WALL_W / 2.4, TILE_H / 2.4);
+    const wallMat = noOutline(new THREE.MeshToonMaterial({ map: ply, gradientMap: g }));
+    const wallGeo = new THREE.PlaneGeometry(WALL_W, TILE_H);
+    wallGeo.translate(0, TILE_H / 2, 0);
+
+    const trimMat = new THREE.MeshToonMaterial({ color: '#3f7fe0', gradientMap: g });
+    const trimGeo = new THREE.BoxGeometry(0.32, TILE_H, 0.36);
+    trimGeo.translate(0, TILE_H / 2, 0);
+
+    const sideMat = noOutline(new THREE.MeshToonMaterial({ color: '#d9d0f0', gradientMap: g }));
+    const sideGeo = new THREE.PlaneGeometry(ROOM_D, TILE_H);
+    sideGeo.translate(0, TILE_H / 2, 0);
+
+    const beamMat = new THREE.MeshToonMaterial({ color: '#5b5f99', gradientMap: g });
+    const beamGeo = new THREE.BoxGeometry(0.35, 0.45, ROOM_D);
+    const frameMat = new THREE.MeshToonMaterial({ color: '#fff6e6', gradientMap: g });
+    const winW = 4.2;
+    const winH = 3.2;
+    const glassGeo = new THREE.PlaneGeometry(winW, winH);
+    const frameH = new THREE.BoxGeometry(0.16, 0.16, winW + 0.16);
+    const frameV = new THREE.BoxGeometry(0.16, winH, 0.16);
+    const lampGeo = new THREE.BoxGeometry(0.5, 0.18, 1.6);
+    const lampHouseGeo = new THREE.BoxGeometry(0.6, 0.12, 1.8);
+
     for (let i = 0; i < 4; i += 1) {
-      const tile = new THREE.Mesh(geo, mat);
-      tile.receiveShadow = true;
+      const tile = new THREE.Group();
+      const wall = new THREE.Mesh(wallGeo, wallMat);
+      wall.receiveShadow = true;
+      tile.add(wall);
+      for (const side of [-1, 1]) {
+        const trim = new THREE.Mesh(trimGeo, trimMat);
+        trim.position.set(side * (WALL_W / 2), 0, 0.1);
+        tile.add(trim);
+
+        const sideWall = new THREE.Mesh(sideGeo, sideMat);
+        sideWall.rotation.y = -side * (Math.PI / 2);
+        sideWall.position.set(side * (WALL_W / 2 + 0.16), 0, ROOM_D / 2);
+        sideWall.receiveShadow = true;
+        tile.add(sideWall);
+
+        for (let f = 0; f < TILE_H / FLOOR_H; f += 1) {
+          const baseY = f * FLOOR_H;
+          const x = side * (WALL_W / 2 + 0.15);
+          // 창문(유리 + 흰 창틀 + 가운데 창살)
+          const glass = new THREE.Mesh(glassGeo, this.windowMat);
+          glass.rotation.y = -side * (Math.PI / 2);
+          glass.position.set(x, baseY + 3.0, 4.0);
+          tile.add(glass);
+          for (const dy of [-winH / 2, winH / 2]) {
+            const bar = new THREE.Mesh(frameH, frameMat);
+            bar.position.set(x, baseY + 3.0 + dy, 4.0);
+            tile.add(bar);
+          }
+          for (const dz of [-winW / 2, 0, winW / 2]) {
+            const bar = new THREE.Mesh(frameV, frameMat);
+            bar.position.set(x, baseY + 3.0, 4.0 + dz);
+            tile.add(bar);
+          }
+          // 층마다 철골 보 + 벽을 비추는 조명
+          const beam = new THREE.Mesh(beamGeo, beamMat);
+          beam.position.set(side * (WALL_W / 2 + 0.05), baseY + 0.2, ROOM_D / 2);
+          tile.add(beam);
+          const house = new THREE.Mesh(lampHouseGeo, beamMat);
+          house.position.set(side * (WALL_W / 2 - 0.25), baseY + 5.6, 7.5);
+          const lamp = new THREE.Mesh(lampGeo, noOutline(this.lampMat));
+          lamp.position.set(side * (WALL_W / 2 - 0.25), baseY + 5.5, 7.5);
+          tile.add(house, lamp);
+        }
+      }
       tile.position.y = (i - 1) * TILE_H;
       this.tiles.push(tile);
       this.scene.add(tile);
     }
   }
 
-  private buildGround(rng: () => number): void {
-    const ground = new THREE.Mesh(
-      new THREE.CircleGeometry(80, 48),
-      new THREE.MeshStandardMaterial({ color: '#4d4a33', roughness: 1 }),
+  private buildFloor(): void {
+    const g = this.gradient;
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(WALL_W + 1, ROOM_D + 4),
+      noOutline(new THREE.MeshToonMaterial({ color: '#8f88b8', gradientMap: g })),
     );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-
-    const rockMat = new THREE.MeshStandardMaterial({ color: '#8a5a43', roughness: 0.95, flatShading: true });
-    for (let i = 0; i < 14; i += 1) {
-      const r = 0.3 + rng() * 0.9;
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), rockMat);
-      const side = rng() < 0.5 ? -1 : 1;
-      rock.position.set(side * (2 + rng() * 9), r * 0.4, 1 + rng() * 6);
-      rock.rotation.set(rng() * 3, rng() * 3, rng() * 3);
-      rock.castShadow = true;
-      rock.receiveShadow = true;
-      this.scene.add(rock);
-    }
-
-    // 먼 산: 오를수록 아래로 가라앉아 높이감을 준다
-    const mountMat = new THREE.MeshBasicMaterial({ color: '#4b2f5e', fog: false });
-    const farMat = new THREE.MeshBasicMaterial({ color: '#6b3d63', fog: false });
-    for (const [mat, z, count, hScale] of [[farMat, -150, 9, 34], [mountMat, -95, 12, 22]] as const) {
-      const shape = new THREE.Shape();
-      shape.moveTo(-220, -60);
-      for (let i = 0; i <= count; i += 1) {
-        const x = -220 + (440 * i) / count;
-        shape.lineTo(x, (rng() * 0.7 + 0.3) * hScale);
-        shape.lineTo(x + 440 / count / 2, (rng() * 0.3) * hScale);
-      }
-      shape.lineTo(220, -60);
-      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), mat);
-      m.position.z = z;
-      this.scene.add(m);
-    }
-  }
-
-  private buildClouds(rng: () => number): void {
-    const dot = createSoftDotTexture();
-    for (let i = 0; i < 18; i += 1) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: '#ffd7c2', transparent: true, opacity: 0.35, depthWrite: false }));
-      const w = 10 + rng() * 14;
-      s.scale.set(w, w * 0.35, 1);
-      const side = i % 2 === 0 ? -1 : 1;
-      s.position.set(side * (9 + rng() * 18), 8 + i * 9 + rng() * 4, -14 - rng() * 22);
-      this.clouds.push(s);
-      this.scene.add(s);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, -0.01, ROOM_D / 2);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+    // 파랑 매트 3장
+    const matMat = new THREE.MeshToonMaterial({ color: '#3f7fe0', gradientMap: g });
+    const stripeMat = noOutline(new THREE.MeshToonMaterial({ color: '#ffd23f', gradientMap: g }));
+    for (let i = 0; i < 3; i += 1) {
+      const w = (WALL_W - 0.3) / 3;
+      const mat = new THREE.Mesh(new THREE.BoxGeometry(w - 0.08, 0.5, 4.2), matMat);
+      mat.position.set(-WALL_W / 2 + 0.15 + w * (i + 0.5), 0.25, 2.3);
+      mat.receiveShadow = true;
+      mat.castShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.08, 0.2), stripeMat);
+      stripe.position.set(0, 0.0, 2.11);
+      mat.add(stripe);
+      this.scene.add(mat);
     }
   }
 
   /** 홀드 메쉬를 홀드 목록과 맞춘다. hidden은 부서진 홀드. */
   syncHolds(holds: readonly Hold[], hidden?: ReadonlySet<number>): void {
     const alive = new Set<number>();
+    let top: Hold | null = null;
     for (const h of holds) {
       alive.add(h.id);
-      let mesh = this.holdMeshes.get(h.id);
-      if (mesh && mesh.geometry !== this.holdGeo[h.kind]) {
-        this.scene.remove(mesh);
+      if (h.kind === 'top') top = h;
+      let group = this.holdMeshes.get(h.id);
+      if (group && group.userData.kind !== h.kind) {
+        this.scene.remove(group);
         this.holdMeshes.delete(h.id);
-        mesh = undefined;
+        group = undefined;
       }
-      if (!mesh) {
-        mesh = new THREE.Mesh(this.holdGeo[h.kind], this.holdMat[h.kind]);
-        mesh.castShadow = true;
-        mesh.rotation.z = ((h.id * 2.399) % 1) * 0.8 - 0.4;
-        this.holdMeshes.set(h.id, mesh);
-        this.scene.add(mesh);
+      if (!group) {
+        const variants = this.holdGeo[h.kind];
+        const body = new THREE.Mesh(variants[Math.abs(h.id) % variants.length], this.holdMat[h.kind]);
+        body.castShadow = true;
+        const bolt = new THREE.Mesh(this.boltGeo, this.boltMat);
+        bolt.rotation.x = Math.PI / 2;
+        bolt.position.z = h.kind === 'crimp' ? 0.1 : 0.14;
+        group = new THREE.Group();
+        group.add(body, bolt);
+        group.userData.kind = h.kind;
+        group.rotation.z = ((h.id * 2.399) % 1) * 0.9 - 0.45;
+        this.holdMeshes.set(h.id, group);
+        this.scene.add(group);
       }
-      mesh.position.set(h.x, h.y, HOLD_Z + spireDepth(h.x, ((h.y % TILE_H) + TILE_H) % TILE_H) * 0.5);
-      mesh.visible = !hidden?.has(h.id);
+      group.position.set(h.x, h.y, HOLD_Z - 0.02);
+      group.visible = !hidden?.has(h.id);
     }
-    for (const [id, mesh] of this.holdMeshes) {
+    for (const [id, group] of this.holdMeshes) {
       if (!alive.has(id)) {
-        this.scene.remove(mesh);
+        this.scene.remove(group);
         this.holdMeshes.delete(id);
       }
     }
+    this.topTape.visible = top !== null;
+    if (top) this.topTape.position.set(top.x, top.y - 0.45, 0.2);
   }
 
   clearHolds(): void {
@@ -262,15 +350,15 @@ export class World {
   /** 잡기 모드: 닿는 홀드에 흰 고리, 뛰어 잡기만 되는 홀드에 노란 고리. */
   showRings(reach: readonly Hold[], dyno: readonly Hold[]): void {
     let i = 0;
-    const pulse = 1 + Math.sin(this.time * 6) * 0.06;
+    const pulse = 1 + Math.sin(this.time * 6) * 0.07;
     for (const [list, mat] of [[reach, this.ringMat], [dyno, this.dynoRingMat]] as const) {
       for (const h of list) {
         if (i >= this.rings.length) break;
         const r = this.rings[i++];
         r.visible = true;
         r.material = mat;
-        r.position.set(h.x, h.y, HOLD_Z + 0.06);
-        r.scale.setScalar(h.kind === 'crimp' ? 0.8 * pulse : pulse);
+        r.position.set(h.x, h.y, HOLD_Z + 0.02);
+        r.scale.setScalar(h.kind === 'crimp' ? 0.85 * pulse : pulse);
       }
     }
     for (; i < this.rings.length; i += 1) this.rings[i].visible = false;
@@ -281,7 +369,23 @@ export class World {
     if (height !== null) this.bestLine.position.y = startY + height;
   }
 
-  /** 10m마다 높이 표시. */
+  /** 글꼴이 늦게 불러와졌으면 높이 스티커를 다시 그린다. */
+  resetMarkers(): void {
+    for (const [y, g] of this.markers) this.removeMarker(y, g);
+  }
+
+  private removeMarker(y: number, g: THREE.Group): void {
+    this.scene.remove(g);
+    g.traverse((o) => {
+      if (o instanceof THREE.Sprite) {
+        o.material.map?.dispose();
+        o.material.dispose();
+      }
+    });
+    this.markers.delete(y);
+  }
+
+  /** 10m마다 높이 스티커 + 분홍 눈금. */
   private updateMarkers(camY: number): void {
     const from = Math.max(10, Math.floor((camY - 12) / 10) * 10);
     const to = camY + 16;
@@ -289,34 +393,26 @@ export class World {
       if (this.markers.has(y)) continue;
       const g = new THREE.Group();
       const tick = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.9, 0.04),
-        new THREE.MeshBasicMaterial({ color: '#f4efe6', transparent: true, opacity: 0.55, depthWrite: false }),
+        new THREE.PlaneGeometry(0.7, 0.06),
+        noOutline(new THREE.MeshBasicMaterial({ color: '#fff6e6' })),
       );
-      tick.position.set(WALL.halfWidth - 0.1, 0, 0.18);
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: createLabelTexture(`${y}m`, '#f4efe6'), transparent: true, depthWrite: false }));
-      label.scale.set(1.2, 0.45, 1);
-      label.position.set(WALL.halfWidth - 0.2, 0.3, 0.25);
+      tick.position.set(WALL.halfWidth - 0.05, 0, 0.02);
+      const label = new THREE.Sprite(
+        noOutline(new THREE.SpriteMaterial({ map: createStickerTexture(`${y}m`, '#fff6e6', INK), depthWrite: false })) as THREE.SpriteMaterial,
+      );
+      label.scale.set(1.0, 0.44, 1);
+      label.position.set(WALL.halfWidth - 0.15, 0.32, 0.1);
       g.add(tick, label);
       g.position.y = y + WALL.startHoldY;
       this.markers.set(y, g);
       this.scene.add(g);
     }
     for (const [y, g] of this.markers) {
-      if (y < camY - 20 || y > camY + 30) {
-        this.scene.remove(g);
-        g.traverse((o) => {
-          if (o instanceof THREE.Mesh || o instanceof THREE.Sprite) {
-            const mat = o.material as THREE.MeshBasicMaterial;
-            mat.map?.dispose();
-            mat.dispose();
-          }
-        });
-        this.markers.delete(y);
-      }
+      if (y < camY - 20 || y > camY + 30) this.removeMarker(y, g);
     }
   }
 
-  puff(x: number, y: number, count = 8, color = '#f4efe6'): void {
+  puff(x: number, y: number, count = 8, color = '#ffffff'): void {
     let made = 0;
     for (const p of this.puffs) {
       if (p.life > 0) continue;
@@ -339,53 +435,46 @@ export class World {
     const aspect = this.camera.aspect;
     // 좁은 화면(휴대폰 세로)에서도 벽 폭이 거의 다 보이게 거리를 정한다.
     const halfV = THREE.MathUtils.degToRad(this.camera.fov / 2);
-    const needHalfW = 3.6;
-    const dist = THREE.MathUtils.clamp(needHalfW / (Math.tan(halfV) * aspect), 9.5, 17);
-    const target = new THREE.Vector3(focus.x * 0.35, Math.max(2.4, focus.y + 1.0), 0);
+    const dist = THREE.MathUtils.clamp(3.6 / (Math.tan(halfV) * aspect), 9.5, 16);
+    const target = new THREE.Vector3(focus.x * 0.35, Math.max(2.6, focus.y + 1.0), 0);
     const k = instant ? 1 : 1 - Math.exp(-dt * 4);
     this.camTarget.lerp(target, k);
 
     const shakeX = reducedMotion ? 0 : (Math.random() - 0.5) * this.shake;
     const shakeY = reducedMotion ? 0 : (Math.random() - 0.5) * this.shake;
     this.shake = Math.max(0, this.shake - dt * 1.6);
-    this.camera.position.set(this.camTarget.x + 1.6 + shakeX, this.camTarget.y - 1.1 + shakeY, dist);
+    this.camera.position.set(this.camTarget.x + 1.2 + shakeX, this.camTarget.y - 1.0 + shakeY, dist);
     this.camera.lookAt(this.camTarget.x, this.camTarget.y, 0);
 
     const camY = this.camTarget.y;
-    // 첨탑 조각을 카메라 주변으로 옮겨 끝없이 이어지게
     const base = Math.floor(camY / TILE_H) * TILE_H;
     this.tiles.forEach((tile, i) => {
-      tile.position.y = Math.max(-TILE_H, base + (i - 1) * TILE_H);
+      tile.position.y = Math.max(0, base + (i - 1) * TILE_H);
+      tile.visible = base + (i - 1) * TILE_H >= 0 || i === 1;
     });
-    this.sun.position.set(camY * 0 - 6, camY + 8, 9);
+    this.sun.position.set(-4, camY + 9, 10);
     this.sun.target.position.set(0, camY, 0);
 
-    // 하늘: 높을수록 밤
-    const night = THREE.MathUtils.smoothstep(camY, 15, 110);
-    (this.skyMat.uniforms.top.value as THREE.Color).copy(SKY.duskTop).lerp(SKY.nightTop, night);
-    (this.skyMat.uniforms.bottom.value as THREE.Color).copy(SKY.duskBottom).lerp(SKY.nightBottom, night);
-    (this.stars.material as THREE.PointsMaterial).opacity = THREE.MathUtils.smoothstep(camY, 40, 120);
-    this.stars.position.y = camY;
-    this.sun.intensity = 2.6 - night * 1.5;
-    this.sun.color.set('#ffd2a1').lerp(new THREE.Color('#9fb4ff'), night);
-    this.hemi.intensity = 1.35 - night * 0.55;
-    (this.scene.fog as THREE.Fog).color.copy(this.skyMat.uniforms.bottom.value as THREE.Color);
-
-    for (const c of this.clouds) {
-      c.position.x += dt * 0.25 * Math.sign(c.position.x);
-      if (Math.abs(c.position.x) > 34) c.position.x = Math.sign(c.position.x) * 9;
-      if (c.position.y < camY - 30) c.position.y += 18 * 9;
-      (c.material as THREE.SpriteMaterial).color.set('#ffd7c2').lerp(new THREE.Color('#5d5aa0'), night);
-    }
+    // 창밖: 높을수록 밤. 실내는 늘 밝게(읽기 쉽게) 두고 조명만 따뜻해진다.
+    const night = THREE.MathUtils.smoothstep(camY, 12, 100);
+    const u = this.windowMat.uniforms;
+    (u.skyTop.value as THREE.Color).copy(SKY.duskTop).lerp(SKY.nightTop, night);
+    (u.skyBottom.value as THREE.Color).copy(SKY.duskBottom).lerp(SKY.nightBottom, night);
+    (u.building.value as THREE.Color).copy(SKY.buildingDusk).lerp(SKY.buildingNight, night);
+    u.night.value = night;
+    (this.scene.background as THREE.Color).copy(u.skyBottom.value as THREE.Color);
+    this.sun.intensity = 2.4 - night * 0.5;
+    this.hemi.intensity = 1.25 - night * 0.2;
+    this.lampMat.color.set('#fff2b3').lerp(new THREE.Color('#ffe066'), night);
 
     for (const p of this.puffs) {
       if (p.life <= 0) continue;
       p.life -= dt;
       p.sprite.position.addScaledVector(p.vel, dt);
       p.vel.y -= dt * 0.8;
-      const s = 0.18 + (1 - p.life) * 0.35;
+      const s = 0.2 + (1 - p.life) * 0.4;
       p.sprite.scale.set(s, s, 1);
-      (p.sprite.material as THREE.SpriteMaterial).opacity = Math.max(0, p.life) * 0.9;
+      (p.sprite.material as THREE.SpriteMaterial).opacity = Math.max(0, p.life) * 0.95;
       if (p.life <= 0) p.sprite.visible = false;
     }
 
@@ -406,7 +495,7 @@ export class World {
     return { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height };
   }
 
-  difficulty(y: number): number {
-    return difficultyAt(y);
+  get toonGradient(): THREE.Texture {
+    return this.gradient;
   }
 }
