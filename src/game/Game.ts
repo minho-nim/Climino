@@ -1,49 +1,43 @@
 import * as THREE from 'three';
 import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
-import { ROUTE, WALL } from '../config';
+import { GRADES, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
-import {
-  createMode,
-  JumpMode,
-  ReachMode,
-  type ClimbMode,
-  type ModeEvent,
-  type ModeId,
-  type ModeInput,
-  type Vec2,
-} from '../logic/modes';
-import { loadBests, saveBest, type Bests } from '../logic/records';
-import { clampHoldPosition, decodeRoute, encodeRoute, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
-import { EndlessWall, nearestHold, type Hold } from '../logic/wall';
+import { Climb, type ClimbEvent, type FailReason, type Vec2 } from '../logic/climb';
+import { buildGradeRoute, gradeById } from '../logic/grades';
+import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/records';
+import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
+import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
 import { Climber } from '../render/Climber';
 import { World } from '../render/World';
 import { Sfx } from '../ui/Sfx';
 
-type Screen = 'title' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
+type Screen = 'title' | 'grades' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
+
+/** endless 무한(멀리) · grade 도전 루트(빨리) · test 내가 만든 루트 시험 · challenge 친구 링크 */
+type RunKind = 'endless' | 'grade' | 'test' | 'challenge';
 
 interface Run {
-  modeId: ModeId;
-  mode: ClimbMode;
+  kind: RunKind;
+  grade: Grade | null;
+  climb: Climb;
   holds: () => readonly Hold[];
   wall: EndlessWall | null;
   route: Route | null;
-  /** 'test' = 내가 만든 루트 시험, 'challenge' = 친구 링크 */
-  source: 'endless' | 'test' | 'challenge';
   elapsedMs: number;
   fallenFor: number;
-  startY: number;
   /** 이번 판에 일어난 일 횟수(시험·진단용) */
-  counts: Partial<Record<ModeEvent, number>>;
+  counts: Partial<Record<ClimbEvent, number>>;
 }
 
-const MODE_NAME: Record<ModeId, string> = { reach: '홀드 잡기', swing: '흔들기', jump: '점프' };
-const FAIL_TEXT = {
+const FAIL_TEXT: Record<Exclude<FailReason, null>, string> = {
   stamina: '힘이 다 빠졌어요',
-  grip: '손이 미끄러졌어요',
-  missed: '홀드를 놓쳤어요',
-} as const;
+  slip: '손이 미끄러졌어요',
+  missed: '뛰어 잡기를 놓쳤어요',
+};
 const DRAFT_KEY = 'climino.draft.v1';
+/** 만든 루트를 시험하려면 손으로 잡는 홀드가 이만큼 있어야 한다(시작 두 손 + 꼭대기) */
+const MIN_HAND_HOLDS = 3;
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -74,7 +68,7 @@ export class Game {
   private readonly sfx = new Sfx();
   private readonly loop: Loop;
   private readonly storage = safeStorage();
-  private readonly bests: Bests;
+  private readonly records: Records;
   private screen: Screen = 'title';
   private run: Run | null = null;
   private seedOverride: number | null = null;
@@ -82,22 +76,18 @@ export class Game {
   private pausedForScreenshot = false;
   private frame = 0;
   private hintTimer = 0;
+  private hintCooldown = 0;
   private toastTimer = 0;
   private snapCamera = true;
   private challenge: Route | null = null;
   private lastShareLink = '';
 
   // 입력
-  private readonly keys = new Set<string>();
-  private releaseQueued = false;
   private tapQueued: Hold | null = null;
-  private readonly pointerSides = new Map<number, 'left' | 'right'>();
-  private readonly buttonsHeld = { left: false, right: false };
   private readonly coarse = window.matchMedia('(pointer: coarse)').matches;
 
   // 편집
   private editHolds: Hold[] = [];
-  private editMode: ModeId = 'reach';
   private editY = 3;
   private editNextId = 0;
   private drag: { id: number; startY: number; lastY: number; moved: boolean } | null = null;
@@ -108,7 +98,7 @@ export class Game {
     this.canvas = canvas;
     this.renderer = createRenderer(canvas);
     this.world.scene.add(this.climber.group);
-    this.bests = loadBests(this.storage);
+    this.records = loadRecords(this.storage);
     // 만화 외곽선: 남색 잉크, 화면 크기에 비례한 두께
     this.outline = new OutlineEffect(this.renderer, { defaultThickness: 0.009, defaultColor: [0.09, 0.06, 0.17] });
     this.loop = new Loop((dt) => this.update(dt), () => this.outline.render(this.world.scene, this.world.camera));
@@ -116,12 +106,13 @@ export class Game {
     void document.fonts?.load('64px Jua').then(() => this.world.resetMarkers()).catch(() => undefined);
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    this.buildGradeList();
     this.bindUi();
     this.bindInput();
     this.loadDraft();
 
     const fromLink = readRouteFromHash(window.location.hash);
-    if (fromLink === null) this.toast('링크가 깨졌어요. 끝없는 벽부터 올라 보세요.');
+    if (fromLink === null) this.toast('링크가 깨졌어요. 다른 모드부터 올라 보세요.');
     if (fromLink) this.challenge = fromLink;
 
     resizeRenderer(this.renderer, this.world.camera, 2);
@@ -144,24 +135,33 @@ export class Game {
   // ───────────── 흐름 ─────────────
 
   private showTitle(): void {
-    this.screen = 'title';
-    // 첫 화면 뒤에는 시작 지점의 벽을 보여 준다(움직이지 않음).
-    this.beginRun('reach', null, 'endless');
+    // 첫 화면 뒤에는 무한 벽의 시작 지점을 보여 준다(움직이지 않음).
+    this.beginRun('endless', null, null);
     this.setScreen('title');
-    for (const id of ['reach', 'swing', 'jump'] as const) {
-      $(`[data-best="${id}"]`).textContent = `최고 ${this.bests[id].toFixed(1)}m`;
-    }
+    const cleared = GRADES.filter((g) => this.records.grades[g.id] !== undefined).length;
+    $('[data-best="challenge"]').textContent = `완등 ${cleared}/${GRADES.length}`;
+    $('[data-best="endless"]').textContent = `최고 ${this.records.endless.toFixed(1)}m`;
+    $('[data-best="create"]').textContent = this.editHolds.length ? `홀드 ${this.editHolds.length}개` : '새 루트';
     const banner = $('#challenge-banner');
     banner.hidden = !this.challenge;
     if (this.challenge) {
-      $('#challenge-text').textContent = `${MODE_NAME[this.challenge.mode]} 모드 · 홀드 ${this.challenge.holds.length}개 · 친구 기록 ${formatTime(this.challenge.creatorMs)}. 더 빨리 꼭대기에 올라 보세요!`;
+      $('#challenge-text').textContent = `홀드 ${this.challenge.holds.length}개 · 친구 기록 ${formatTime(this.challenge.creatorMs)}. 더 빨리 꼭대기에 올라 보세요!`;
     }
   }
 
-  private beginRun(modeId: ModeId, route: Route | null, source: Run['source']): void {
+  private showGrades(): void {
+    this.refreshGradeList();
+    this.setScreen('grades');
+    $<HTMLButtonElement>('.grade-btn').focus();
+  }
+
+  private beginRun(kind: RunKind, grade: Grade | null, route: Route | null): void {
     let wall: EndlessWall | null = null;
     let holds: () => readonly Hold[];
-    if (route) {
+    if (grade) {
+      const gradeHolds = buildGradeRoute(grade);
+      holds = () => gradeHolds;
+    } else if (route) {
       const routeHolds = route.holds.map((h) => ({ ...h }));
       holds = () => routeHolds;
     } else {
@@ -171,67 +171,86 @@ export class Game {
       wall = w;
       holds = () => w.holds;
     }
-    const mode = createMode(modeId, holds);
-    const startY = route ? Math.min(...route.holds.map((h) => h.y)) : WALL.startHoldY;
-    this.run = { modeId, mode, holds, wall, route, source, elapsedMs: 0, fallenFor: 0, startY, counts: {} };
-    this.keys.clear();
-    this.pointerSides.clear();
+    const climb = new Climb(holds);
+    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {} };
     this.tapQueued = null;
-    this.releaseQueued = false;
     this.snapCamera = true;
     this.world.syncHolds(holds());
-    this.world.setBest(route ? null : this.bests[modeId], WALL.startHoldY);
+    this.world.setBest(kind === 'endless' ? this.records.endless : null, WALL.startHoldY);
     this.climber.group.visible = true;
   }
 
-  private startPlay(modeId: ModeId, route: Route | null, source: Run['source']): void {
-    this.beginRun(modeId, route, source);
+  private startPlay(kind: RunKind, grade: Grade | null, route: Route | null): void {
+    this.beginRun(kind, grade, route);
     this.setScreen('play');
-    const touch = this.coarse;
-    const hints: Record<ModeId, string> = {
-      reach: '흰 고리가 있는 홀드를 눌러요. 노란 고리는 뛰어 잡기(힘 많이 씀)',
-      swing: touch ? '◀ ▶를 눌러 흔들고, 높이 올라갈 때 놓기!' : '←/→로 흔들고, 높이 올라갈 때 스페이스로 놓기!',
-      jump: touch ? '◀ ▶로 움직여 홀드를 밟아요' : '←/→로 움직여 홀드를 밟아요',
+    const tip = this.coarse ? '홀드를 눌러요' : '홀드를 클릭해요';
+    const hints: Record<RunKind, string> = {
+      endless: `${tip}. 흰 고리는 손이 닿고, 노란 고리는 몸을 던져 잡아요`,
+      grade: `${grade?.name ?? ''} 홀드만 잡을 수 있어요. 꼭대기(TOP)는 두 손으로!`,
+      test: `${tip}. 꼭대기(TOP)를 두 손으로 잡으면 완등`,
+      challenge: `${tip}. 친구보다 빨리 꼭대기(TOP)를 두 손으로!`,
     };
-    this.hint(route ? `${hints[modeId]} · 금색 홀드가 꼭대기` : hints[modeId], 3.5);
+    this.hint(hints[kind], 3.5);
   }
 
   private retry(): void {
     if (!this.run) return;
-    this.startPlay(this.run.modeId, this.run.route, this.run.source);
+    this.startPlay(this.run.kind, this.run.grade, this.run.route);
   }
 
   private finishFall(): void {
     const run = this.run!;
     this.setScreen('over');
-    $('#over-reason').textContent = run.mode.failReason ? FAIL_TEXT[run.mode.failReason] : '';
-    $('#over-height').textContent = run.mode.height.toFixed(1);
-    if (run.source === 'endless') {
-      const isNew = saveBest(this.storage, this.bests, run.modeId, run.mode.height);
+    $('#over-reason').textContent = run.climb.failReason ? FAIL_TEXT[run.climb.failReason] : '';
+    $('#over-height').textContent = run.climb.height.toFixed(1);
+    if (run.kind === 'endless') {
+      const isNew = saveEndless(this.storage, this.records, run.climb.height);
       $('#over-title').textContent = isNew ? '새 기록!' : '떨어졌어요';
-      $('#over-best').textContent = isNew ? `${MODE_NAME[run.modeId]} 최고 기록을 넘었어요` : `${MODE_NAME[run.modeId]} 최고 ${this.bests[run.modeId].toFixed(1)}m`;
+      $('#over-best').textContent = isNew ? '무한 모드 최고 기록을 넘었어요' : `무한 모드 최고 ${this.records.endless.toFixed(1)}m`;
     } else {
       $('#over-title').textContent = '떨어졌어요';
-      $('#over-best').textContent = '처음부터 다시 올라 보세요';
+      $('#over-best').textContent = run.grade
+        ? `${run.grade.name} ${run.grade.v} 루트를 처음부터 다시 올라 보세요`
+        : '처음부터 다시 올라 보세요';
     }
     $('#retry-button').focus();
   }
 
   private finishTop(): void {
     const run = this.run!;
-    const route = run.route!;
     this.sfx.top();
-    this.world.puff(run.mode.pose.body.x, run.mode.pose.body.y + 1, 24, '#f5c542');
+    this.world.puff(run.climb.pose.body.x, run.climb.pose.body.y + 1, 24, '#f5c542');
     this.setScreen('clear');
     $('#clear-time').textContent = formatTime(run.elapsedMs);
-    const shareBox = $('#share-box');
-    shareBox.hidden = false;
     $('#copy-status').textContent = '';
+    const shareBox = $('#share-box');
+    $('#clear-edit').hidden = run.kind !== 'test';
+    $('#clear-next').hidden = true;
+
+    if (run.grade) {
+      shareBox.hidden = true;
+      const grade = run.grade;
+      const prev = this.records.grades[grade.id];
+      const isNew = saveGradeTime(this.storage, this.records, grade.id, run.elapsedMs);
+      $('#clear-title').textContent = isNew ? (prev === undefined ? `${grade.name} 완등!` : '새 기록!') : `${grade.name} 완등!`;
+      $('#clear-compare').textContent =
+        prev === undefined
+          ? `${grade.name} ${grade.v} 루트를 처음으로 올랐어요.`
+          : `최고 ${formatTime(this.records.grades[grade.id])}${isNew ? ` (${((run.elapsedMs - prev) / 1000).toFixed(1)}초)` : ''}`;
+      const next = GRADES[GRADES.indexOf(grade) + 1];
+      if (next) {
+        $('#clear-next').hidden = false;
+        $('#clear-next').textContent = `다음: ${next.name} ${next.v}`;
+      }
+      return;
+    }
+
+    const route = run.route!;
+    shareBox.hidden = false;
     const myRoute: Route = { ...route, creatorMs: Math.max(100, run.elapsedMs) };
     this.lastShareLink = routeLink(myRoute, window.location.href);
     $<HTMLInputElement>('#share-link').value = this.lastShareLink;
-    $('#clear-edit').hidden = run.source !== 'test';
-    if (run.source === 'test') {
+    if (run.kind === 'test') {
       $('#clear-title').textContent = '루트 완등';
       $('#clear-compare').textContent = '이 기록으로 도전장 링크가 만들어졌어요. 친구에게 보내 보세요!';
     } else {
@@ -244,16 +263,41 @@ export class Game {
   private setScreen(screen: Screen): void {
     this.screen = screen;
     $('#screen-title').hidden = screen !== 'title';
+    $('#screen-grades').hidden = screen !== 'grades';
     $('#screen-pause').hidden = screen !== 'paused';
     $('#screen-over').hidden = screen !== 'over';
     $('#screen-clear').hidden = screen !== 'clear';
     $('#editor').hidden = screen !== 'edit';
     $('#hud').hidden = !(screen === 'play' || screen === 'paused');
-    const modeId = this.run?.modeId;
-    const showTouch = screen === 'play' && this.coarse && modeId !== 'reach';
-    $('#touch-controls').hidden = !showTouch;
-    $('#btn-release').hidden = modeId !== 'swing';
     if (screen !== 'play') this.hint('', 0);
+  }
+
+  // ───────────── 도전 루트 목록 ─────────────
+
+  private buildGradeList(): void {
+    const list = $('#grade-list');
+    for (const g of GRADES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'grade-btn';
+      btn.dataset.grade = g.id;
+      btn.style.setProperty('--grade', g.color);
+      btn.innerHTML = `<span class="grade-swatch" aria-hidden="true"></span><span class="grade-name"></span><span class="grade-meta"></span><span class="grade-best"></span>`;
+      btn.querySelector('.grade-name')!.textContent = `${g.name} ${g.v}`;
+      btn.querySelector('.grade-meta')!.textContent = `${g.height}m`;
+      btn.addEventListener('click', () => this.startPlay('grade', g, null));
+      list.append(btn);
+    }
+  }
+
+  private refreshGradeList(): void {
+    for (const g of GRADES) {
+      const btn = $(`[data-grade="${g.id}"]`);
+      const best = this.records.grades[g.id];
+      btn.querySelector('.grade-best')!.textContent = best === undefined ? '아직' : formatTime(best);
+      btn.classList.toggle('done', best !== undefined);
+      btn.setAttribute('aria-label', `${g.name} ${g.v}, 높이 ${g.height}미터, ${best === undefined ? '아직 못 오름' : `최고 ${formatTime(best)}`}`);
+    }
   }
 
   // ───────────── 매 프레임 ─────────────
@@ -274,20 +318,19 @@ export class Game {
       this.hintTimer -= dt;
       if (this.hintTimer <= 0) $('#hud-hint').classList.remove('show');
     }
+    this.hintCooldown = Math.max(0, this.hintCooldown - dt);
 
     const run = this.run;
     if (this.screen === 'play' && run) this.stepRun(run, dt);
-    else if (run && (this.screen === 'over' || this.screen === 'clear')) {
-      run.mode.update(dt, { left: false, right: false, release: false, tapHold: null });
-    }
+    else if (run && (this.screen === 'over' || this.screen === 'clear')) this.simulate(run, dt, null);
 
     let focus: Vec2 = { x: 0, y: 3 };
     if (this.screen === 'edit') {
       focus = { x: 0, y: this.editY };
       this.world.showRings([], []);
     } else if (run) {
-      focus = run.mode.pose.body;
-      this.updateClimber(run, dt);
+      focus = run.climb.pose.body;
+      this.climber.update(run.climb.pose, run.climb.pose.feet, dt, run.climb.status === 'fallen');
       this.updateRings(run);
     }
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
@@ -295,66 +338,70 @@ export class Game {
     this.publishDiagnostics();
   }
 
-  private stepRun(run: Run, dt: number): void {
-    const input: ModeInput = {
-      left: this.keys.has('left') || this.buttonsHeld.left || [...this.pointerSides.values()].includes('left'),
-      right: this.keys.has('right') || this.buttonsHeld.right || [...this.pointerSides.values()].includes('right'),
-      release: this.releaseQueued,
-      tapHold: this.tapQueued,
-    };
-    this.releaseQueued = false;
-    this.tapQueued = null;
-
+  /** 물리는 1/120초 단위로 나눠 돌린다(프레임이 느려도 같은 결과). */
+  private simulate(run: Run, dt: number, tap: Hold | null): ClimbEvent[] {
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const sub = dt / steps;
-    const events: ModeEvent[] = [];
-    for (let i = 0; i < steps; i += 1) {
-      events.push(...run.mode.update(sub, i === 0 ? input : { ...input, release: false, tapHold: null }));
-      if (run.mode.status !== 'climbing') break;
-    }
-    if (run.mode.status === 'climbing') run.elapsedMs += dt * 1000;
+    const events: ClimbEvent[] = [];
+    for (let i = 0; i < steps; i += 1) events.push(...run.climb.update(sub, i === 0 ? tap : null));
+    return events;
+  }
+
+  private stepRun(run: Run, dt: number): void {
+    const tap = this.tapQueued;
+    this.tapQueued = null;
+    const events = this.simulate(run, Math.min(dt, 0.1), tap);
+    if (run.climb.status === 'climbing') run.elapsedMs += dt * 1000;
     this.handleEvents(run, events);
 
     if (run.wall) {
-      const added = run.wall.ensureUpTo(run.mode.pose.body.y + 25);
-      const dropped = run.wall.dropBelow(run.mode.pose.body.y - 16);
+      const y = run.climb.pose.body.y;
+      const added = run.wall.ensureUpTo(y + 25);
+      const dropped = run.wall.dropBelow(y - 16);
       if (added.length || dropped.length) this.world.syncHolds(run.holds());
     }
-    if (run.mode instanceof JumpMode && events.includes('crumble')) {
-      this.world.syncHolds(run.holds(), run.mode.broken);
-    }
 
-    if (run.mode.status === 'fallen') {
+    if (run.climb.status === 'fallen') {
       run.fallenFor += dt;
-      if (run.fallenFor > 1.1) this.finishFall();
-    } else if (run.mode.status === 'topped') {
+      if (run.fallenFor > 1.3) this.finishFall();
+    } else if (run.climb.status === 'topped') {
       this.finishTop();
     }
     this.updateHud(run);
   }
 
-  private handleEvents(run: Run, events: ModeEvent[]): void {
-    const p = run.mode.pose;
+  private handleEvents(run: Run, events: ClimbEvent[]): void {
+    const p = run.climb.pose;
     for (const e of events) {
       run.counts[e] = (run.counts[e] ?? 0) + 1;
-      if (e === 'grab') {
+      if (e === 'grab' || e === 'match') {
         this.sfx.grab();
-        this.world.puff(run.mode instanceof ReachMode ? p.handL.x : p.handL.x, p.handL.y, 5);
+        this.world.puff(p.handL.x, p.handL.y, 5);
+      } else if (e === 'catch') {
+        this.sfx.grab();
+        this.world.addShake(0.1);
+        this.world.puff((p.handL.x + p.handR.x) / 2, (p.handL.y + p.handR.y) / 2, 12);
       } else if (e === 'dyno') {
         this.sfx.dyno();
-        this.world.addShake(0.12);
-        this.world.puff(p.handR.x, p.handR.y, 10);
+        this.world.puff(p.body.x, p.body.y - 0.8, 8);
       } else if (e === 'tooFar') {
         this.sfx.denied();
         this.hint('너무 멀어요. 고리가 있는 홀드만 잡을 수 있어요', 1.6);
-      } else if (e === 'release') this.sfx.release();
-      else if (e === 'land') this.sfx.land();
-      else if (e === 'crumble') {
-        this.sfx.crumble();
-        this.world.puff(p.body.x, p.body.y - 0.75, 10, '#ff8a3d');
-        this.world.addShake(0.08);
+      } else if (e === 'offRoute') {
+        this.sfx.denied();
+        this.hint(`${run.grade?.name ?? '같은 색'} 홀드만 잡을 수 있어요`, 1.6);
+      } else if (e === 'footOnly') {
+        this.sfx.denied();
+        this.hint('발 홀드예요. 발이 저절로 디뎌요', 1.6);
+      } else if (e === 'needMatch') {
+        this.hint('꼭대기는 두 손으로! 한 번 더 눌러요', 2.2);
+      } else if (e === 'footCut') {
+        this.softHint('발이 빠졌어요! 몸이 흔들려요');
+      } else if (e === 'slipping') {
+        this.softHint('손이 미끄러져요! 큰 홀드로 옮기거나 발을 디뎌요');
       } else if (e === 'slip') {
-        this.hint('손이 미끄러져요!', 1.2);
+        this.sfx.denied();
+        this.world.addShake(0.12);
       } else if (e === 'fall') {
         this.sfx.fall();
         this.world.addShake(0.35);
@@ -363,80 +410,60 @@ export class Game {
   }
 
   private updateHud(run: Run): void {
-    const h = Math.max(0, run.mode.height);
-    $('#hud-height').innerHTML = `${h.toFixed(1)}<small>m</small>`;
-    $('#hud-sub').textContent =
-      run.source === 'endless'
-        ? `최고 ${Math.max(this.bests[run.modeId], h).toFixed(1)}m`
-        : `${formatTime(run.elapsedMs)}${run.source === 'challenge' ? ` / 친구 ${formatTime(run.route!.creatorMs)}` : ''}`;
+    const h = Math.max(0, run.climb.height);
+    const timed = run.kind !== 'endless';
+    $('#hud-height').innerHTML = timed ? formatTime(run.elapsedMs) : `${h.toFixed(1)}<small>m</small>`;
+    let sub = '';
+    if (run.kind === 'endless') sub = `최고 ${Math.max(this.records.endless, h).toFixed(1)}m`;
+    else if (run.grade) {
+      const best = this.records.grades[run.grade.id];
+      sub = `${run.grade.name} ${run.grade.v}${best === undefined ? '' : ` · 최고 ${formatTime(best)}`}`;
+    } else if (run.kind === 'challenge') sub = `친구 ${formatTime(run.route!.creatorMs)}`;
+    else sub = `${h.toFixed(1)}m`;
+    $('#hud-sub').textContent = sub;
     const meter = $('#hud-meter');
-    const value = run.mode.meter;
-    meter.hidden = value === null;
-    if (value !== null) {
-      $('#hud-meter-fill').style.transform = `scaleX(${Math.max(0, Math.min(1, value))})`;
-      $('#hud-meter-label').textContent = run.modeId === 'reach' ? '힘' : '악력';
-      meter.setAttribute('aria-label', run.modeId === 'reach' ? '힘' : '악력');
-      meter.setAttribute('aria-valuenow', String(Math.round(value * 100)));
-      meter.classList.toggle('low', value < 0.25 && run.mode.status === 'climbing');
-    }
+    const value = run.climb.meter;
+    $('#hud-meter-fill').style.transform = `scaleX(${Math.max(0, Math.min(1, value))})`;
+    $('#hud-meter-label').textContent = run.climb.resting ? '힘 · 쉬는 중' : '힘';
+    meter.setAttribute('aria-valuenow', String(Math.round(value * 100)));
+    meter.classList.toggle('low', value < 0.25 && run.climb.status === 'climbing');
+    meter.classList.toggle('resting', run.climb.resting);
   }
 
+  /** 닿는 홀드에 흰 고리, 몸을 던져야 닿는 홀드에 노란 고리. */
   private updateRings(run: Run): void {
-    if (!(run.mode instanceof ReachMode) || this.screen !== 'play' || run.mode.status !== 'climbing') {
+    const c = run.climb;
+    if (this.screen !== 'play' || c.status !== 'climbing' || c.flight) {
       this.world.showRings([], []);
       return;
     }
     const reach: Hold[] = [];
     const dyno: Hold[] = [];
-    const body = run.mode.pose.body;
+    const body = c.pose.body;
     for (const h of run.holds()) {
-      if (Math.abs(h.y - body.y) > 3.5) continue;
-      const plan = run.mode.plan(h);
-      if (!plan) continue;
+      if (!canHand(h) || Math.abs(h.y - body.y) > 3.5) continue;
+      const plan = c.plan(h);
+      if (!plan || 'deny' in plan) continue;
       (plan.dyno ? dyno : reach).push(h);
     }
     this.world.showRings(reach, dyno);
   }
 
-  private updateClimber(run: Run, dt: number): void {
-    const pose = run.mode.pose;
-    const feet: [Vec2 | null, Vec2 | null] = [null, null];
-    if (!pose.airborne && run.mode.status === 'climbing') {
-      // 발: 몸 아래 가까운 홀드 둘
-      const below = run.holds().filter((h) => h.y < pose.body.y - 0.5 && h.y > pose.body.y - 1.4 && Math.abs(h.x - pose.body.x) < 0.9);
-      below.sort((a, b) => a.x - b.x);
-      if (below.length >= 1) feet[0] = below[0];
-      if (below.length >= 2) feet[1] = below[below.length - 1];
-    }
-    this.climber.update(pose, feet, dt, run.mode.status === 'fallen');
-  }
-
   // ───────────── 입력 ─────────────
 
   private bindInput(): void {
-    const keyMap: Record<string, 'left' | 'right'> = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
     window.addEventListener('keydown', (e) => {
-      if (keyMap[e.code]) {
-        this.keys.add(keyMap[e.code]);
-        if (this.screen === 'play') e.preventDefault();
-      }
       if (this.screen === 'play') {
-        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-          if (!e.repeat) this.releaseQueued = true;
-          e.preventDefault();
-        }
         if (e.code === 'Escape' || e.code === 'KeyP') this.pause();
       } else if (this.screen === 'paused' && (e.code === 'Escape' || e.code === 'KeyP')) {
         this.resume();
       } else if ((this.screen === 'over' || this.screen === 'clear') && e.code === 'KeyR') {
         this.retry();
+      } else if (this.screen === 'grades' && e.code === 'Escape') {
+        this.showTitle();
       }
     });
-    window.addEventListener('keyup', (e) => {
-      if (keyMap[e.code]) this.keys.delete(keyMap[e.code]);
-    });
     window.addEventListener('blur', () => {
-      this.keys.clear();
       if (this.screen === 'play') this.pause();
     });
     document.addEventListener('visibilitychange', () => {
@@ -449,16 +476,12 @@ export class Game {
       const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       if (this.screen === 'play' && this.run) {
-        if (this.run.mode instanceof ReachMode) {
-          const p = this.world.pointOnWall(ndcX, ndcY);
-          if (p) {
-            const near = nearestHold(this.run.holds(), p.x, p.y, 0.75);
-            if (near) this.tapQueued = near;
-          }
-        } else {
-          c.setPointerCapture(e.pointerId);
-          this.pointerSides.set(e.pointerId, ndcX < 0 ? 'left' : 'right');
-        }
+        const p = this.world.pointOnWall(ndcX, ndcY);
+        if (!p) return;
+        // 잡을 수 있는 홀드를 먼저 찾고, 없으면 가까운 홀드(다른 색·발 홀드 알림용)
+        const holds = this.run.holds();
+        const near = nearestHold(holds, p.x, p.y, 0.6, canHand) ?? nearestHold(holds, p.x, p.y, 0.45);
+        if (near) this.tapQueued = near;
       } else if (this.screen === 'edit') {
         c.setPointerCapture(e.pointerId);
         this.drag = { id: e.pointerId, startY: e.clientY, lastY: e.clientY, moved: false };
@@ -475,7 +498,6 @@ export class Game {
       }
     });
     const end = (e: PointerEvent) => {
-      this.pointerSides.delete(e.pointerId);
       if (this.drag && this.drag.id === e.pointerId) {
         if (!this.drag.moved && e.type === 'pointerup') {
           const rect = c.getBoundingClientRect();
@@ -491,30 +513,6 @@ export class Game {
       e.preventDefault();
       this.editY = Math.max(3, Math.min(ROUTE.maxHeight, this.editY - e.deltaY * 0.01));
     }, { passive: false });
-
-    const hold = (id: string, side: 'left' | 'right') => {
-      const el = $(id);
-      const on = (e: PointerEvent) => {
-        e.preventDefault();
-        el.setPointerCapture(e.pointerId);
-        this.buttonsHeld[side] = true;
-        el.classList.add('pressed');
-      };
-      const off = () => {
-        this.buttonsHeld[side] = false;
-        el.classList.remove('pressed');
-      };
-      el.addEventListener('pointerdown', on);
-      el.addEventListener('pointerup', off);
-      el.addEventListener('pointercancel', off);
-      el.addEventListener('lostpointercapture', off);
-    };
-    hold('#btn-left', 'left');
-    hold('#btn-right', 'right');
-    $('#btn-release').addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.releaseQueued = true;
-    });
   }
 
   private worldPerPixel(): number {
@@ -532,40 +530,38 @@ export class Game {
 
   private resume(): void {
     if (this.screen !== 'paused') return;
-    this.keys.clear();
     this.setScreen('play');
   }
 
   // ───────────── 버튼 ─────────────
 
   private bindUi(): void {
-    document.querySelectorAll<HTMLButtonElement>('.mode-btn').forEach((btn) => {
-      btn.addEventListener('click', () => this.startPlay(btn.dataset.mode as ModeId, null, 'endless'));
-    });
+    $('[data-mode="challenge"]').addEventListener('click', () => this.showGrades());
+    $('[data-mode="endless"]').addEventListener('click', () => this.startPlay('endless', null, null));
+    $('[data-mode="create"]').addEventListener('click', () => this.openEditor());
+    $('#grades-back').addEventListener('click', () => this.showTitle());
     $('#challenge-start').addEventListener('click', () => {
-      if (this.challenge) this.startPlay(this.challenge.mode, this.challenge, 'challenge');
+      if (this.challenge) this.startPlay('challenge', null, this.challenge);
     });
     $('#pause-button').addEventListener('click', () => this.pause());
     $('#resume-button').addEventListener('click', () => this.resume());
     $('#pause-home').addEventListener('click', () => {
       // 중간에 나가도 그때까지 오른 높이는 기록에 남긴다
-      if (this.run?.source === 'endless') saveBest(this.storage, this.bests, this.run.modeId, this.run.mode.height);
+      if (this.run?.kind === 'endless') saveEndless(this.storage, this.records, this.run.climb.height);
       this.showTitle();
     });
     $('#retry-button').addEventListener('click', () => this.retry());
     $('#over-home').addEventListener('click', () => this.showTitle());
     $('#clear-retry').addEventListener('click', () => this.retry());
+    $('#clear-next').addEventListener('click', () => {
+      const g = this.run?.grade;
+      const next = g ? GRADES[GRADES.indexOf(g) + 1] : undefined;
+      if (next) this.startPlay('grade', next, null);
+    });
     $('#clear-home').addEventListener('click', () => this.showTitle());
     $('#clear-edit').addEventListener('click', () => this.openEditor());
-    $('#open-editor').addEventListener('click', () => this.openEditor());
     $('#copy-link').addEventListener('click', () => void this.copyLink());
 
-    document.querySelectorAll<HTMLButtonElement>('[data-edit-mode]').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        this.editMode = chip.dataset.editMode as ModeId;
-        this.refreshEditor();
-      });
-    });
     $('#edit-up').addEventListener('click', () => (this.editY = Math.min(ROUTE.maxHeight, this.editY + 3)));
     $('#edit-down').addEventListener('click', () => (this.editY = Math.max(3, this.editY - 3)));
     $('#edit-exit').addEventListener('click', () => this.showTitle());
@@ -610,8 +606,9 @@ export class Game {
     if (!p || Math.abs(p.x) > WALL.halfWidth) return;
     const near = nearestHold(this.editHolds, p.x, p.y, 0.35);
     if (near) {
-      // 누를 때마다: 큰 홀드 → 작은 홀드 → 지우기
+      // 누를 때마다: 큰 홀드 → 작은 홀드 → 발 홀드 → 지우기
       if (near.kind === 'jug') near.kind = 'crimp';
+      else if (near.kind === 'crimp') near.kind = 'foot';
       else this.editHolds = this.editHolds.filter((h) => h !== near);
     } else {
       if (this.editHolds.length >= ROUTE.maxHolds) {
@@ -625,41 +622,38 @@ export class Game {
     this.refreshEditor();
   }
 
-  /** 편집 중 홀드를 화면에 그린다. 가장 높은 홀드는 꼭대기(금색)로 보인다. */
+  /** 편집 중 홀드를 화면에 그린다. 손으로 잡는 가장 높은 홀드는 꼭대기(TOP)로 보인다. */
   private refreshEditor(): void {
     const shown = markTop(this.editHolds.map((h) => ({ ...h })));
     this.world.syncHolds(shown);
-    document.querySelectorAll<HTMLButtonElement>('[data-edit-mode]').forEach((chip) => {
-      chip.setAttribute('aria-checked', String(chip.dataset.editMode === this.editMode));
-    });
     const n = this.editHolds.length;
-    const topY = n ? Math.max(...this.editHolds.map((h) => h.y)) : 0;
+    const hands = handHoldCount(this.editHolds);
+    const topY = hands ? Math.max(...this.editHolds.filter((h) => h.kind !== 'foot').map((h) => h.y)) : 0;
     $('#editor-info').textContent =
       n === 0
-        ? '벽을 눌러 홀드를 놓아요. 다시 누르면 작은 홀드 → 지우기'
-        : `홀드 ${n}개 · 높이 ${topY.toFixed(1)}m · 가장 높은 홀드가 꼭대기`;
-    $<HTMLButtonElement>('#edit-test').disabled = n < 3;
+        ? '벽을 눌러 홀드를 놓아요. 다시 누르면 작은 홀드 → 발 홀드 → 지우기'
+        : `홀드 ${n}개 · 높이 ${topY.toFixed(1)}m · 손 홀드 중 가장 높은 곳이 꼭대기`;
+    $<HTMLButtonElement>('#edit-test').disabled = hands < MIN_HAND_HOLDS;
     this.saveDraft();
   }
 
   private testRoute(): void {
-    if (this.editHolds.length < 3) {
-      this.toast('홀드를 3개 이상 놓아 주세요');
+    if (handHoldCount(this.editHolds) < MIN_HAND_HOLDS) {
+      this.toast(`손으로 잡는 홀드를 ${MIN_HAND_HOLDS}개 이상 놓아 주세요`);
       return;
     }
     const holds = markTop(this.editHolds.map((h, i) => ({ id: i, x: h.x, y: h.y, kind: h.kind })));
-    const route: Route = { mode: this.editMode, holds, creatorMs: 1 };
-    this.startPlay(this.editMode, route, 'test');
+    this.startPlay('test', null, { holds, creatorMs: 1 });
   }
 
   private saveDraft(): void {
     try {
-      if (this.editHolds.length < ROUTE.minHolds) {
+      if (handHoldCount(this.editHolds) < ROUTE.minHolds) {
         this.storage?.removeItem(DRAFT_KEY);
         return;
       }
       const holds = this.editHolds.map((h, i) => ({ id: i, x: h.x, y: h.y, kind: h.kind }));
-      this.storage?.setItem(DRAFT_KEY, encodeRoute({ mode: this.editMode, holds, creatorMs: 1 }));
+      this.storage?.setItem(DRAFT_KEY, encodeRoute({ holds, creatorMs: 1 }));
     } catch {
       // 저장 못 해도 편집은 계속
     }
@@ -669,9 +663,8 @@ export class Game {
     const code = this.storage?.getItem(DRAFT_KEY);
     const draft = code ? decodeRoute(code) : null;
     if (!draft) return;
-    this.editMode = draft.mode;
     // 꼭대기 표시는 화면에서만 붙인다
-    this.editHolds = draft.holds.map((h) => ({ ...h, kind: h.kind === 'crimp' ? 'crimp' : 'jug' }));
+    this.editHolds = draft.holds.map((h) => ({ ...h, kind: h.kind === 'top' ? 'jug' : h.kind }));
     this.editNextId = this.editHolds.length;
   }
 
@@ -682,6 +675,13 @@ export class Game {
     el.textContent = text;
     el.classList.toggle('show', seconds > 0 && text.length > 0);
     this.hintTimer = seconds;
+  }
+
+  /** 자주 일어나는 일(발 빠짐·미끄러짐) 알림은 가끔만. */
+  private softHint(text: string): void {
+    if (this.hintCooldown > 0 || this.hintTimer > 0) return;
+    this.hint(text, 1.4);
+    this.hintCooldown = 5;
   }
 
   private toast(text: string): void {
@@ -700,13 +700,15 @@ export class Game {
       },
       setState: (name: string) => {
         if (name === 'title') this.showTitle();
+        else if (name === 'grades') this.showGrades();
         else if (name === 'edit') this.openEditor();
-        else if (name.startsWith('play-')) {
-          const id = name.slice(5) as ModeId;
-          if (!['reach', 'swing', 'jump'].includes(id)) throw new Error(`모르는 상태: ${name}`);
-          this.startPlay(id, null, 'endless');
-          this.hint('', 0);
+        else if (name === 'play-endless') this.startPlay('endless', null, null);
+        else if (name.startsWith('play-grade-')) {
+          const g = gradeById(name.slice('play-grade-'.length));
+          if (!g) throw new Error(`모르는 상태: ${name}`);
+          this.startPlay('grade', g, null);
         } else throw new Error(`모르는 상태: ${name}`);
+        this.hint('', 0);
         return { state: name };
       },
       setPausedForScreenshot: (paused: boolean) => {
@@ -723,11 +725,14 @@ export class Game {
       },
       wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y, this.canvas.clientWidth, this.canvas.clientHeight),
       reachable: () => {
-        const m = this.run?.mode;
-        if (!(m instanceof ReachMode)) return [];
-        return this.run!.holds()
-          .map((h) => ({ id: h.id, x: h.x, y: h.y, kind: h.kind, plan: m.plan(h) }))
-          .filter((o) => o.plan && !o.plan.dyno)
+        const run = this.run;
+        if (!run || run.climb.busy) return [];
+        return run
+          .holds()
+          .filter((h) => {
+            const plan = run.climb.plan(h);
+            return plan !== null && !('deny' in plan) && !plan.dyno;
+          })
           .map(({ id, x, y, kind }) => ({ id, x, y, kind }));
       },
     };
@@ -735,18 +740,22 @@ export class Game {
 
   private publishDiagnostics(): void {
     const info = this.renderer.info;
-    const m = this.run?.mode;
+    const c = this.run?.climb;
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
       screen: this.screen,
-      mode: this.run?.modeId ?? null,
-      source: this.run?.source ?? null,
-      height: m?.height ?? 0,
-      status: m?.status ?? null,
-      meter: m?.meter ?? null,
+      mode: this.run?.kind ?? null,
+      grade: this.run?.grade?.id ?? null,
+      height: c?.height ?? 0,
+      status: c?.status ?? null,
+      meter: c?.meter ?? null,
       elapsedMs: this.run?.elapsedMs ?? 0,
-      body: m ? { ...m.pose.body } : null,
-      airborne: m?.pose.airborne ?? false,
+      body: c ? { ...c.pose.body } : null,
+      speed: c?.speed ?? 0,
+      airborne: c?.pose.airborne ?? false,
+      busy: c?.busy ?? false,
+      feet: c ? c.feet.filter(Boolean).length : 0,
+      hands: c ? c.hands.filter(Boolean).length : 0,
       events: { ...(this.run?.counts ?? {}) },
       holdCount: this.run?.holds().length ?? this.editHolds.length,
       editHolds: this.editHolds.length,

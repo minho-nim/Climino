@@ -27,11 +27,16 @@ const SKY = {
   buildingNight: new THREE.Color('#1a1638'),
 };
 
+/** 무한 모드처럼 색이 정해지지 않은 홀드의 종류별 색 */
 const HOLD_COLORS: Record<Hold['kind'], string> = {
   jug: '#35d0a5',
   crimp: '#ffc31f',
+  foot: '#8f86c0',
   top: '#ff4f9a',
 };
+/** 다른 루트 홀드는 벽 색(합판)에 이만큼 섞어 흐리게 보인다 */
+const OFF_FADE = 0.45;
+const PLYWOOD = new THREE.Color('#e9c99a');
 
 const noOutline = (m: THREE.Material): THREE.Material => {
   m.userData.outlineParameters = { visible: false };
@@ -67,7 +72,7 @@ export class World {
   private readonly tiles: THREE.Group[] = [];
   private readonly holdMeshes = new Map<number, THREE.Group>();
   private readonly holdGeo: Record<Hold['kind'], THREE.BufferGeometry[]>;
-  private readonly holdMat: Record<Hold['kind'], THREE.Material>;
+  private readonly holdMats = new Map<string, THREE.Material>();
   private readonly boltGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.04, 8);
   private readonly boltMat = noOutline(new THREE.MeshBasicMaterial({ color: '#3a3550' }));
   private readonly topTape: THREE.Sprite;
@@ -140,17 +145,13 @@ export class World {
     this.buildTower();
     this.buildFloor();
 
-    const g = this.gradient;
     this.holdGeo = {
       jug: [0, 1, 2, 3].map((s) => lumpySphere(0.2, 10 + s, [1.3, 0.95, 0.7])),
       crimp: [0, 1, 2].map((s) => lumpySphere(0.15, 30 + s, [1.75, 0.5, 0.7])),
       top: [lumpySphere(0.25, 50, [1.25, 1.1, 0.8])],
+      foot: [0, 1].map((s) => lumpySphere(0.09, 70 + s, [1.4, 0.8, 0.8])),
     };
-    this.holdMat = {
-      jug: new THREE.MeshToonMaterial({ color: HOLD_COLORS.jug, gradientMap: g }),
-      crimp: new THREE.MeshToonMaterial({ color: HOLD_COLORS.crimp, gradientMap: g }),
-      top: new THREE.MeshToonMaterial({ color: HOLD_COLORS.top, gradientMap: g, emissive: '#5a0f33' }),
-    };
+
     this.topTape = new THREE.Sprite(
       noOutline(new THREE.SpriteMaterial({ map: createStickerTexture('TOP', '#ff4f9a', '#fff6e6'), depthWrite: false })) as THREE.SpriteMaterial,
     );
@@ -311,21 +312,22 @@ export class World {
       alive.add(h.id);
       if (h.kind === 'top') top = h;
       let group = this.holdMeshes.get(h.id);
-      if (group && group.userData.kind !== h.kind) {
+      const look = `${h.kind}|${h.color ?? ''}|${h.off ? 1 : 0}`;
+      if (group && group.userData.look !== look) {
         this.scene.remove(group);
         this.holdMeshes.delete(h.id);
         group = undefined;
       }
       if (!group) {
         const variants = this.holdGeo[h.kind];
-        const body = new THREE.Mesh(variants[Math.abs(h.id) % variants.length], this.holdMat[h.kind]);
+        const body = new THREE.Mesh(variants[Math.abs(h.id) % variants.length], this.holdMaterial(h));
         body.castShadow = true;
         const bolt = new THREE.Mesh(this.boltGeo, this.boltMat);
         bolt.rotation.x = Math.PI / 2;
-        bolt.position.z = h.kind === 'crimp' ? 0.1 : 0.14;
+        bolt.position.z = h.kind === 'foot' ? 0.07 : h.kind === 'crimp' ? 0.1 : 0.14;
         group = new THREE.Group();
         group.add(body, bolt);
-        group.userData.kind = h.kind;
+        group.userData.look = look;
         group.rotation.z = ((h.id * 2.399) % 1) * 0.9 - 0.45;
         this.holdMeshes.set(h.id, group);
         this.scene.add(group);
@@ -341,6 +343,24 @@ export class World {
     }
     this.topTape.visible = top !== null;
     if (top) this.topTape.position.set(top.x, top.y - 0.45, 0.2);
+  }
+
+  /** 홀드 색 재질(색·흐림별로 하나씩 만들어 같이 쓴다). */
+  private holdMaterial(h: Hold): THREE.Material {
+    const color = h.color ?? HOLD_COLORS[h.kind];
+    const key = `${color}|${h.off ? 1 : 0}|${h.kind === 'top' ? 1 : 0}`;
+    let mat = this.holdMats.get(key);
+    if (!mat) {
+      const c = new THREE.Color(color);
+      if (h.off) c.lerp(PLYWOOD, OFF_FADE);
+      mat = new THREE.MeshToonMaterial({
+        color: c,
+        gradientMap: this.gradient,
+        emissive: h.kind === 'top' ? c.clone().multiplyScalar(0.25) : '#000000',
+      });
+      this.holdMats.set(key, mat);
+    }
+    return mat;
   }
 
   clearHolds(): void {

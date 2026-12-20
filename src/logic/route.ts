@@ -1,27 +1,32 @@
 import { ROUTE, WALL } from '../config.ts';
-import { MODE_IDS, type ModeId } from './modes.ts';
 import type { Hold, HoldKind } from './wall.ts';
 
 /** 친구에게 보내는 루트. 주소 뒤 #r= 에 담긴다(서버 없음). */
 export interface Route {
-  mode: ModeId;
   holds: Hold[];
   /** 만든 사람이 꼭대기까지 오른 시간(ms). 직접 올라야 링크가 생긴다. */
   creatorMs: number;
 }
 
-const KINDS: readonly HoldKind[] = ['jug', 'crimp', 'top'];
+// 순서를 바꾸지 않는다: 링크에 번호로 담긴다(3 foot은 v2에서 더함).
+const KINDS: readonly HoldKind[] = ['jug', 'crimp', 'top', 'foot'];
+/** 예전(v1) 링크의 모드 이름. 지금은 모드가 하나라 읽기만 하고 버린다. */
+const OLD_MODES = ['reach', 'swing', 'jump'];
 
-/** 가장 높은 홀드를 꼭대기로 표시한다(편집 중 매번 다시 계산). */
+/** 손으로 잡는 홀드 중 가장 높은 것을 꼭대기로 표시한다(발 홀드는 꼭대기가 될 수 없음). */
 export function markTop(holds: Hold[]): Hold[] {
-  if (holds.length === 0) return holds;
-  let topIndex = 0;
+  let topIndex = -1;
   holds.forEach((h, i) => {
     if (h.kind === 'top') h.kind = 'jug';
-    if (h.y > holds[topIndex].y) topIndex = i;
+    if (h.kind !== 'foot' && (topIndex < 0 || h.y > holds[topIndex].y)) topIndex = i;
   });
-  holds[topIndex].kind = 'top';
+  if (topIndex >= 0) holds[topIndex].kind = 'top';
   return holds;
+}
+
+/** 손으로 잡을 수 있는 홀드 수(꼭대기 포함). */
+export function handHoldCount(holds: readonly Hold[]): number {
+  return holds.filter((h) => h.kind !== 'foot').length;
 }
 
 export function clampHoldPosition(x: number, y: number): { x: number; y: number } {
@@ -47,8 +52,7 @@ function fromBase64Url(code: string): string {
 
 export function encodeRoute(route: Route): string {
   const data = {
-    v: 1,
-    m: route.mode,
+    v: 2,
     t: Math.round(route.creatorMs),
     h: route.holds.map((h) => [Math.round(h.x * 10), Math.round(h.y * 10), KINDS.indexOf(h.kind)]),
   };
@@ -67,8 +71,9 @@ export function decodeRoute(code: string): Route | null {
   }
   if (!data || typeof data !== 'object') return null;
   const d = data as { v?: unknown; m?: unknown; t?: unknown; h?: unknown };
-  if (d.v !== 1) return null;
-  if (!MODE_IDS.includes(d.m as ModeId)) return null;
+  if (d.v === 1) {
+    if (!OLD_MODES.includes(d.m as string)) return null;
+  } else if (d.v !== 2 || d.m !== undefined) return null;
   if (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t <= 0 || d.t > ROUTE.maxTimeMs) return null;
   if (!Array.isArray(d.h) || d.h.length < ROUTE.minHolds || d.h.length > ROUTE.maxHolds) return null;
   const limit = (WALL.halfWidth - 0.3) * 10;
@@ -82,7 +87,8 @@ export function decodeRoute(code: string): Route | null {
     holds.push({ id: i, x: (x as number) / 10, y: (y as number) / 10, kind: KINDS[k as number] });
   }
   markTop(holds);
-  return { mode: d.m as ModeId, holds, creatorMs: d.t };
+  if (handHoldCount(holds) < ROUTE.minHolds) return null;
+  return { holds, creatorMs: d.t };
 }
 
 export function routeLink(route: Route, base: string): string {

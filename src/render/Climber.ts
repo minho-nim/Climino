@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Pose, Vec2 } from '../logic/modes';
+import type { Pose, Vec2 } from '../logic/climb';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpDir = new THREE.Vector3();

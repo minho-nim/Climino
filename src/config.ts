@@ -8,49 +8,62 @@ export const WALL = {
   spineGapMin: 0.65, // 시작 높이에서 등뼈 세로 간격 최소
   spineGapMax: 0.95, // 시작 높이에서 등뼈 세로 간격 최대
   spineGapGrowth: 0.3, // 어려워질 때 간격이 더 벌어지는 양(120m에서 최대)
-  spineShiftMax: 1.0, // 등뼈 가로 이동 최대: √(1.0²+1.25²)=1.60 < 손 닿는 거리 1.7
+  spineShiftMax: 1.0, // 등뼈 가로 이동 최대: √(1.0²+1.25²)=1.60 < 손 닿는 거리 1.7(PHYS.staticReach)
   hardHeight: 120, // 이 높이에서 난이도 최대(10분 정도, 추정)
   decoysPerChunk: 5, // 곁가지 홀드 수(추정)
   decoyOffsetMax: 2.0, // 곁가지가 등뼈에서 벗어나는 가로 거리 최대(점프 봇이 벽 끝에 갇혀서 줄임)
   crimpChanceStart: 0.1, // 시작 때 작은 홀드 비율
   crimpChanceEnd: 0.75, // 최대 난이도 때 작은 홀드 비율
+  footChanceStart: 0.9, // 등뼈 홀드마다 발 홀드를 붙일 확률(시작)
+  footChanceEnd: 0.25, // 최대 난이도 때
   startHoldY: 2.2, // 시작 홀드 높이: 매달렸을 때 발이 땅에 닿지 않는 높이(화면 확인)
 } as const;
 
-export const REACH = {
-  reach: 1.7, // 남은 손에서 닿는 거리(추정, 사람 팔 감각)
-  dynoReach: 2.5, // 뛰어 잡기 최대 거리(추정)
+// 몸 물리: 몸통 중심을 점 하나(질량)로 보고 중력·팔(줄)·다리(용수철)로 움직인다.
+// 길이는 그림(Climber.ts) 팔 0.38+0.38, 다리 0.4+0.4와 맞춘다.
+export const PHYS = {
+  shoulderY: 0.18, // 몸통 중심 → 어깨
+  hipY: 0.26, // 몸통 중심 → 엉덩이
+  armLen: 0.76, // 어깨 → 손 최대(팔을 다 편 길이)
+  legLen: 0.8, // 엉덩이 → 발 최대(다리를 다 편 길이)
+  footCutSlack: 0.22, // 다리를 다 펴고 발끝으로 이만큼 더 버틴다. 넘으면 발이 빠진다
+  legStiff: 110, // 다리 용수철(1/s²): 두 다리로 몸무게를 버틸 때 4~5cm 굽힘
+  legDamp: 21, // 다리 흔들림 줄이기(1/s): 2√legStiff ≈ 21이면 튕기지 않고 멈춘다
+  wallDampFeet: 4, // 발이 벽에 있을 때 몸이 벽에 스치는 저항(1/s)
+  wallDampHang: 0.55, // 팔로만 매달렸을 때: 그네처럼 오래 흔들린다
+  airDrag: 0.05, // 공기 저항(1/s)
+  pullSpeed: 2.6, // 팔을 당겨 몸을 끌어올리는 최대 속도(m/s)
+  pullK: 9, // 팔이 남은 거리에 비례해 당기는 빠르기(1/s): 가까워질수록 천천히
+  driveK: 38, // 손을 뻗는 동안 몸을 목표 자리로 옮기는 힘(1/s²)
+  driveD: 12, // 그 움직임 흔들림 줄이기(1/s): 2√driveK ≈ 12
+  driveMax: 6, // 몸을 옮기는 가속 최대(m/s², 중력을 이기는 몫 빼고)
+  driveEffort: 0.35, // 몸을 옮기는 힘 중 팔이 내는 몫(나머지는 다리·몸통)
+  shoulderSpan: 0.3, // 두 어깨 사이(m)
+  stretch: 0.2, // 손을 뻗을 때 어깨·몸을 기울여 더 닿는 거리(m): 팔 0.76×2 + 0.2 ≥ 손 닿는 거리 1.7
+  moveMaxTime: 1.6, // 이 안에 몸이 홀드 가까이 못 가면 손을 되돌린다(초)
+  staticReach: 1.7, // 남은 손에서 손이 닿는 거리(몸을 옮겨 가며 뻗는 거리)
+  dynoReach: 2.3, // 뛰어 잡기 최대 거리
+  dynoRise: 2.4, // 힘이 가득할 때 몸을 띄우는 최대 높이(m). 힘이 적으면 60%까지 준다
+  dynoMaxVx: 3.6, // 뛰어 잡기 가로 속도 최대(m/s)
+  catchSpeed: 3.4, // 이보다 빠르게 지나가면 홀드를 못 잡는다(m/s)
+  catchWindow: 0.35, // 꼭짓점을 지나고 이 시간 안에 못 잡으면 떨어짐(초)
+  handMoveBase: 0.12, // 손 옮기기 시간 = 기본 + 거리 × 아래 값(초)
+  handMovePerM: 0.11,
+  footEvery: 0.3, // 발 자리를 다시 고르는 간격(초)
+  footShare: 0.45, // 발 하나가 받쳐 주는 몸무게 최대 몫
+  wallMinLoad: 0.3, // 수직 벽: 발을 디뎌도 팔이 몸무게의 30%는 버틴다
+  capJug: 1.0, // 손 하나가 편하게 버티는 몸무게 배율: 큰 홀드
+  capCrimp: 0.7, // 작은 홀드
   staminaMax: 100,
-  drainBase: 5, // 매달려 있을 때 초당 소모(추정)
-  drainCrimp: 4, // 작은 홀드를 잡은 손마다 추가 소모(추정)
-  moveCost: 3, // 손 한 번 옮기는 힘(추정)
-  dynoCost: 25, // 뛰어 잡기 힘(추정)
-  restRegen: 9, // 두 손이 다 큰 홀드일 때 초당 회복(추정)
-  restSpread: 1.0, // 쉴 수 있는 두 손 높이 차(m): 등뼈 최소 간격 0.65보다 커야 쉴 곳이 생김
-  handMoveTime: 0.18, // 손이 옮겨 가는 연출 시간(초)
-} as const;
-
-export const SWING = {
-  ropeLength: 1.1, // 손에서 몸 중심까지(추정)
-  pumpAccel: 9, // 흔드는 힘(rad/s²), 봇 시험으로 확인
-  damping: 0.25, // 공기 저항처럼 줄어드는 비율(1/s)
-  kickUp: 3.2, // 놓을 때 벽 차기 위 속도(m/s): 3.2²/(2·9.8)=0.52m
-  releaseBoost: 1.25, // 놓을 때 흔들던 속도 배율(추정)
-  catchRadius: 0.45, // 날아가는 손에 홀드가 잡히는 거리(추정)
-  gripTime: 6, // 한 홀드에 매달릴 수 있는 시간(초, 추정)
-  gripTimeHard: 3, // 최대 난이도 높이에서 악력 시간(초, 추정)
-  crimpGrip: 0.6, // 작은 홀드는 악력 시간이 이 배율(추정)
-  regrabDelay: 0.25, // 놓은 홀드를 바로 다시 잡지 않는 시간(초)
-  maxAngle: 1.45, // 흔들림 최대 각도(rad), 벽 뚫림 방지
-} as const;
-
-export const JUMP = {
-  bounceSpeed: 7.2, // 7.2²/(2·9.8)=2.64m 높이 > 등뼈 최대 간격
-  moveSpeed: 4.5, // 좌우 속도(추정)
-  moveAccel: 30, // 좌우 가속(추정)
-  ledgeHalfWidth: 0.45, // 홀드를 발판으로 볼 때 반 폭(추정)
-  fallMargin: 4, // 가장 높이 올랐던 곳보다 이만큼 아래로 떨어지면 끝
-  crimpBreaks: true, // 작은 홀드는 한 번 밟으면 부서짐(높을수록 작은 홀드가 많아 어려워짐)
+  pump: 8, // 힘 소모 = pump × Σ(손마다 부담²) (초당)
+  restRegen: 7, // 두 손 모두 큰 홀드 + 부담이 작으면 초당 회복
+  restEffort: 0.45, // 쉬기가 되는 손 부담 최대
+  moveCost: 1, // 손 한 번 옮길 때
+  dynoCost: 18, // 뛰어 잡기
+  slipBase: 1.4, // 손 부담이 이 값 + slipStamina × 힘비율을 넘으면 미끄러지기 시작
+  slipStamina: 0.9,
+  slipTime: 0.35, // 이 시간 동안 계속 넘치면 손이 빠진다(초)
+  floorY: 0.9, // 매트에 선 몸통 높이
 } as const;
 
 export const ROUTE = {
@@ -59,3 +72,33 @@ export const ROUTE = {
   maxHeight: 60, // 루트 최대 높이(m)
   maxTimeMs: 60 * 60 * 1000,
 } as const;
+
+/**
+ * 도전 모드 루트: 실제 클라이밍장처럼 색깔로 난이도를 나눈다(V 등급은 참고 표기).
+ * 같은 색 홀드만 잡고 디딜 수 있다. 다른 색 홀드는 다른 문제(장식).
+ */
+export interface Grade {
+  id: string;
+  name: string; // 색 이름
+  v: string; // V 등급 표기
+  color: string;
+  seed: number;
+  height: number; // 꼭대기 홀드 높이(m)
+  gapMin: number; // 홀드 세로 간격
+  gapMax: number;
+  shift: number; // 가로 이동 최대
+  crimp: number; // 작은 홀드 비율
+  feet: number; // 홀드마다 발 홀드가 붙을 확률
+  dynos: number; // 꼭 뛰어 잡아야 하는 곳 수
+}
+
+export const GRADES: readonly Grade[] = [
+  { id: 'white', name: '하양', v: 'VB', color: '#f4efe6', seed: 101, height: 8, gapMin: 0.55, gapMax: 0.8, shift: 0.6, crimp: 0, feet: 1, dynos: 0 },
+  { id: 'yellow', name: '노랑', v: 'V0', color: '#ffd23f', seed: 202, height: 9, gapMin: 0.6, gapMax: 0.9, shift: 0.7, crimp: 0.1, feet: 0.9, dynos: 0 },
+  { id: 'orange', name: '주황', v: 'V1', color: '#ff8a3d', seed: 303, height: 10, gapMin: 0.65, gapMax: 0.95, shift: 0.8, crimp: 0.2, feet: 0.8, dynos: 0 },
+  { id: 'green', name: '초록', v: 'V2', color: '#35d0a5', seed: 404, height: 11, gapMin: 0.7, gapMax: 1.05, shift: 0.9, crimp: 0.3, feet: 0.7, dynos: 0 },
+  { id: 'blue', name: '파랑', v: 'V3', color: '#3f7fe0', seed: 505, height: 12, gapMin: 0.75, gapMax: 1.15, shift: 1.0, crimp: 0.4, feet: 0.55, dynos: 1 },
+  { id: 'red', name: '빨강', v: 'V4', color: '#ff4f5e', seed: 606, height: 13, gapMin: 0.8, gapMax: 1.25, shift: 1.0, crimp: 0.5, feet: 0.45, dynos: 1 },
+  { id: 'purple', name: '보라', v: 'V5', color: '#9b5de5', seed: 707, height: 14, gapMin: 0.85, gapMax: 1.3, shift: 1.05, crimp: 0.6, feet: 0.35, dynos: 2 },
+  { id: 'black', name: '검정', v: 'V6', color: '#2b2440', seed: 808, height: 15, gapMin: 0.9, gapMax: 1.35, shift: 1.1, crimp: 0.7, feet: 0.25, dynos: 2 },
+];

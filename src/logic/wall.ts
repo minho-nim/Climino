@@ -1,7 +1,9 @@
-import { WALL } from '../config.ts';
+import { PHYS, WALL } from '../config.ts';
+import { fitStep } from './grades.ts';
 import { createSeededRandom } from '../utils/random.ts';
 
-export type HoldKind = 'jug' | 'crimp' | 'top';
+/** jug 큰 홀드 · crimp 작은 홀드 · foot 발 전용 작은 홀드 · top 꼭대기 */
+export type HoldKind = 'jug' | 'crimp' | 'top' | 'foot';
 
 export interface Hold {
   id: number;
@@ -10,6 +12,20 @@ export interface Hold {
   kind: HoldKind;
   /** 등뼈 길(반드시 오를 수 있는 줄)에 있는 홀드인지. 시험에서만 쓴다. */
   spine?: boolean;
+  /** 루트 색(도전 모드). 없으면 종류별 기본 색. */
+  color?: string;
+  /** 다른 루트 홀드: 보이기만 하고 잡거나 디딜 수 없다. */
+  off?: boolean;
+}
+
+/** 손으로 잡을 수 있는 홀드인지. */
+export function canHand(h: Hold): boolean {
+  return !h.off && h.kind !== 'foot';
+}
+
+/** 발로 디딜 수 있는 홀드인지. */
+export function canFoot(h: Hold): boolean {
+  return !h.off;
 }
 
 /** 높이에 따른 난이도 0(쉬움)~1(가장 어려움). */
@@ -39,7 +55,10 @@ export class EndlessWall {
     this.seed = seed;
     const start: Hold = { id: this.nextId++, x: 0, y: WALL.startHoldY, kind: 'jug', spine: true };
     const start2: Hold = { id: this.nextId++, x: 0.55, y: WALL.startHoldY + 0.15, kind: 'jug', spine: true };
-    this.holds.push(start, start2);
+    // 시작 발 홀드
+    const foot1: Hold = { id: this.nextId++, x: -0.15, y: 0.75, kind: 'foot' };
+    const foot2: Hold = { id: this.nextId++, x: 0.6, y: 0.9, kind: 'foot' };
+    this.holds.push(start, start2, foot1, foot2);
     this.lastSpine = { x: start2.x, y: start2.y };
   }
 
@@ -74,12 +93,18 @@ export class EndlessWall {
       const d = difficultyAt(this.lastSpine.y);
       const gap = WALL.spineGapMin + WALL.spineGapGrowth * d +
         rng() * (WALL.spineGapMax - WALL.spineGapMin);
-      let x = this.lastSpine.x + (rng() * 2 - 1) * WALL.spineShiftMax;
+      const step = fitStep((rng() * 2 - 1) * WALL.spineShiftMax, gap, PHYS.staticReach - 0.06);
+      let x = this.lastSpine.x + step.dx;
       if (x > limit || x < -limit) x = this.lastSpine.x - (x - this.lastSpine.x); // 벽 끝에서 되돌아옴
       x = Math.max(-limit, Math.min(limit, x));
-      const y = this.lastSpine.y + gap;
+      const y = this.lastSpine.y + step.gap;
       const kind: HoldKind = rng() < crimpChance(d) ? 'crimp' : 'jug';
       added.push({ id: this.nextId++, x, y, kind, spine: true });
+      // 발 홀드: 높을수록 드물어져 팔로 버티는 시간이 늘어난다.
+      if (rng() < footChance(d)) {
+        const fx = Math.max(-limit, Math.min(limit, x + (rng() * 2 - 1) * 0.5));
+        added.push({ id: this.nextId++, x: fx, y: y - 1.3 - rng() * 0.5, kind: 'foot' });
+      }
       this.lastSpine = { x, y };
     }
 
@@ -103,15 +128,20 @@ export class EndlessWall {
   }
 }
 
+function footChance(d: number): number {
+  return WALL.footChanceStart + (WALL.footChanceEnd - WALL.footChanceStart) * d;
+}
+
 function crimpChance(d: number): number {
   return WALL.crimpChanceStart + (WALL.crimpChanceEnd - WALL.crimpChanceStart) * d;
 }
 
-/** 점 (x, y)에서 가장 가까운 홀드(최대 거리 안). */
-export function nearestHold(holds: readonly Hold[], x: number, y: number, maxDist: number): Hold | null {
+/** 점 (x, y)에서 가장 가까운 홀드(최대 거리 안). filter로 고를 홀드를 좁힌다. */
+export function nearestHold(holds: readonly Hold[], x: number, y: number, maxDist: number, filter?: (h: Hold) => boolean): Hold | null {
   let best: Hold | null = null;
   let bestDist = maxDist;
   for (const h of holds) {
+    if (filter && !filter(h)) continue;
     const d = Math.hypot(h.x - x, h.y - y);
     if (d <= bestDist) {
       best = h;

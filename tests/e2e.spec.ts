@@ -24,8 +24,20 @@ async function canvasPoint(page: Page, p: { x: number; y: number }): Promise<{ x
   return { x: box.x + p.x, y: box.y + p.y };
 }
 
-/** 잡기 모드: 닿는 홀드 중 가장 높은 것을 실제로 클릭한다. */
+/** 몸이 자리 잡을 때까지 기다린다(손을 옮기는 중이 아니고 흔들림이 작음). */
+async function settle(page: Page): Promise<void> {
+  await expect
+    .poll(async () => {
+      const d = await diag(page);
+      return d.screen !== 'play' || (!d.busy && d.speed < 0.8);
+    }, { intervals: [60], timeout: 4000 })
+    .toBe(true);
+}
+
+/** 닿는 홀드 중 가장 높은 것을 실제로 클릭한다(꼭대기에 한 손이면 다른 손도 꼭대기로). */
 async function climbOneHold(page: Page): Promise<boolean> {
+  await settle(page);
+  if ((await diag(page)).screen !== 'play') return false;
   const reachable = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
   const top = reachable.sort((a, b) => b.y - a.y)[0];
   if (!top) return false;
@@ -33,126 +45,89 @@ async function climbOneHold(page: Page): Promise<boolean> {
   if (!pos) return false;
   const p = await canvasPoint(page, pos);
   await page.mouse.click(p.x, p.y);
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(150);
   return true;
 }
 
-test('첫 화면이 뜨고 가로 넘침·콘솔 오류가 없다', async ({ page }) => {
+async function clickWall(page: Page, x: number, y: number): Promise<void> {
+  const pos = await page.evaluate(([px, py]) => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(px, py), [x, y]);
+  const p = await canvasPoint(page, pos);
+  await page.mouse.click(p.x, p.y);
+}
+
+test('첫 화면: 모드 셋(도전·무한·만들기)이 뜨고 가로 넘침·콘솔 오류가 없다', async ({ page }) => {
   const errors = watchErrors(page);
   await open(page);
   await expect(page.getByRole('heading', { name: 'Climino' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /홀드 잡기/ })).toBeVisible();
+  for (const name of [/^도전 빨리/, /^무한 멀리/, /^만들기 공유/]) await expect(page.getByRole('button', { name })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
   expect(errors).toEqual([]);
 });
 
-test('홀드 잡기: 닿는 홀드를 눌러 오르고 힘이 줄어든다', async ({ page }) => {
+test('무한: 홀드를 눌러 오르면 몸이 따라 올라가고 힘이 줄어든다', async ({ page }) => {
   const errors = watchErrors(page);
   await open(page);
-  await page.getByRole('button', { name: /홀드 잡기/ }).click();
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
   await expect(page.locator('#hud')).toBeVisible();
-  for (let i = 0; i < 6; i += 1) expect(await climbOneHold(page)).toBe(true);
+  const y0 = (await diag(page)).body!.y;
+  for (let i = 0; i < 5; i += 1) expect(await climbOneHold(page)).toBe(true);
+  await settle(page);
   const after = await diag(page);
-  expect(after.height).toBeGreaterThan(2);
+  expect(after.height).toBeGreaterThan(1.5);
+  expect(after.body!.y).toBeGreaterThan(y0 + 1);
   expect(after.meter!).toBeLessThan(1);
+  expect(after.events.grab ?? 0).toBeGreaterThanOrEqual(4);
 
   // 중간에 나가도 오른 높이가 최고 기록에 남는다
   await page.getByRole('button', { name: '일시정지' }).click();
   await page.locator('#pause-home').click();
-  await expect(page.locator('[data-best="reach"]')).not.toHaveText('최고 0.0m');
-
+  await expect(page.locator('[data-best="endless"]')).not.toHaveText('최고 0.0m');
   expect(errors).toEqual([]);
 });
 
-test('흔들기: 흔들면 몸이 움직이고, 놓을 수 있고, 가만히 있으면 미끄러져 떨어진다', async ({ page }, info) => {
-  test.skip(info.project.name.includes('mobile'), '키보드 조작은 데스크톱에서');
-  const errors = watchErrors(page);
-  await open(page);
-  await page.getByRole('button', { name: /흔들기/ }).click();
-  const x0 = (await diag(page)).body!.x;
-  // 그네라서 한 순간의 위치는 처음 자리로 돌아올 수 있다: 누르는 동안 크게 움직이는 순간이 있는지 본다
-  await page.keyboard.down('ArrowRight');
-  await expect.poll(async () => Math.abs((await diag(page)).body!.x - x0), { intervals: [50] }).toBeGreaterThan(0.2);
-  await page.keyboard.up('ArrowRight');
-  await page.keyboard.press('Space');
-  await expect.poll(async () => (await diag(page)).events.release ?? 0).toBe(1);
-
-  // 다시 시작해 가만히 매달려 있으면 악력이 다해 미끄러져 떨어진다
-  await page.getByRole('button', { name: '일시정지' }).click();
-  await page.locator('#pause-home').click();
-  await page.getByRole('button', { name: /흔들기/ }).click();
-  await expect(page.locator('#screen-over')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('#over-reason')).toHaveText('손이 미끄러졌어요');
-  await page.getByRole('button', { name: '다시 오르기' }).click();
-  await expect(page.locator('#hud')).toBeVisible();
-  expect((await diag(page)).status).toBe('climbing');
-  expect(errors).toEqual([]);
-});
-
-test('흔들기(휴대폰): 터치 버튼으로 흔들고 놓는다', async ({ page }, info) => {
-  test.skip(!info.project.name.includes('mobile'), '터치 버튼은 휴대폰에서');
-  await open(page);
-  await page.getByRole('button', { name: /흔들기/ }).click();
-  await expect(page.locator('#touch-controls')).toBeVisible();
-  const right = (await page.locator('#btn-right').boundingBox())!;
-  const x0 = (await diag(page)).body!.x;
-  await page.mouse.move(right.x + right.width / 2, right.y + right.height / 2);
-  await page.mouse.down();
-  await expect.poll(async () => Math.abs((await diag(page)).body!.x - x0), { intervals: [50] }).toBeGreaterThan(0.2);
-  await page.mouse.up();
-  await page.locator('#btn-release').tap();
-  await expect.poll(async () => (await diag(page)).events.release ?? 0).toBe(1);
-});
-
-test('점프: 저절로 튀어 오르고 좌우로 움직인다(바닥은 4m 전까지 받쳐 줌)', async ({ page }, info) => {
-  const errors = watchErrors(page);
-  await open(page);
-  await page.getByRole('button', { name: /점프/ }).click();
-  const x0 = (await diag(page)).body!.x;
-  if (info.project.name.includes('mobile')) {
-    const left = (await page.locator('#btn-left').boundingBox())!;
-    await page.mouse.move(left.x + left.width / 2, left.y + left.height / 2);
-    await page.mouse.down();
-    await page.waitForTimeout(400);
-    await page.mouse.up();
-  } else {
-    await page.keyboard.down('ArrowLeft');
-    await page.waitForTimeout(400);
-    await page.keyboard.up('ArrowLeft');
-  }
-  const d = await diag(page);
-  expect(d.body!.x).toBeLessThan(x0 - 0.3);
-  expect(d.height).toBeGreaterThanOrEqual(0);
-  expect(errors).toEqual([]);
-});
-
-test('루트 만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ page, context }) => {
+test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되고 다음 난이도가 열린다', async ({ page }) => {
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => localStorage.clear());
-  await page.getByRole('button', { name: /루트 만들어/ }).click();
+  await page.getByRole('button', { name: /^도전 빨리/ }).click();
+  await expect(page.locator('#screen-grades')).toBeVisible();
+  await expect(page.locator('.grade-btn')).toHaveCount(8);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+
+  await page.getByRole('button', { name: /하양 VB/ }).click();
+  await expect(page.locator('#hud-sub')).toContainText('하양 VB');
+  for (let i = 0; i < 16 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
+  await expect(page.locator('#screen-clear')).toBeVisible();
+  await expect(page.locator('#clear-title')).toHaveText('하양 완등!');
+  await expect(page.locator('#clear-next')).toHaveText('다음: 노랑 V0');
+  await expect(page.locator('#share-box')).toBeHidden();
+
+  await page.locator('#clear-next').click();
+  await expect(page.locator('#hud-sub')).toContainText('노랑 V0');
+  await page.getByRole('button', { name: '일시정지' }).click();
+  await page.locator('#pause-home').click();
+  await expect(page.locator('[data-best="challenge"]')).toHaveText('완등 1/8');
+  expect(errors).toEqual([]);
+});
+
+test('만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ page, context }) => {
+  const errors = watchErrors(page);
+  await open(page);
+  await page.evaluate(() => localStorage.clear());
+  await page.getByRole('button', { name: /^만들기 공유/ }).click();
   await expect(page.locator('#editor')).toBeVisible();
   await expect(page.getByRole('button', { name: '시험 오르기' })).toBeDisabled();
 
-  const spots = [
-    [0, 2.2],
-    [0.5, 2.4],
-    [0.2, 3.4],
-    [0.6, 4.4],
-    [0.1, 5.4],
-  ];
-  for (const [x, y] of spots) {
-    const pos = await page.evaluate(([px, py]) => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(px, py), [x, y]);
-    const p = await canvasPoint(page, pos);
-    await page.mouse.click(p.x, p.y);
-  }
-  await expect(page.locator('#editor-info')).toContainText('홀드 5개');
-  await page.getByRole('radio', { name: '잡기' }).click();
+  for (const [x, y] of [[0, 2.2], [0.5, 2.4], [0.2, 3.4], [0.6, 4.4], [0.1, 5.4]]) await clickWall(page, x, y);
+  // 같은 자리를 세 번 누르면 큰 홀드 → 작은 홀드 → 발 홀드
+  for (let i = 0; i < 3; i += 1) await clickWall(page, 0.3, 0.7);
+  await expect(page.locator('#editor-info')).toContainText('홀드 6개');
   await page.getByRole('button', { name: '시험 오르기' }).click();
   await expect(page.locator('#hud')).toBeVisible();
 
-  for (let i = 0; i < 8 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
+  for (let i = 0; i < 10 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
   await expect(page.locator('#screen-clear')).toBeVisible();
   await expect(page.locator('#clear-title')).toHaveText('루트 완등');
   const link = await page.locator('#share-link').inputValue();
@@ -163,10 +138,10 @@ test('루트 만들기 → 시험 오르기 → 링크 → 친구가 도전', as
   const friendErrors = watchErrors(friend);
   await open(friend, link);
   await expect(friend.locator('#challenge-banner')).toBeVisible();
-  await expect(friend.locator('#challenge-text')).toContainText('홀드 잡기 모드 · 홀드 5개');
+  await expect(friend.locator('#challenge-text')).toContainText('홀드 6개');
   await friend.getByRole('button', { name: '도전하기' }).click();
   await expect(friend.locator('#hud-sub')).toContainText('친구');
-  for (let i = 0; i < 8 && (await diag(friend)).screen === 'play'; i += 1) await climbOneHold(friend);
+  for (let i = 0; i < 10 && (await diag(friend)).screen === 'play'; i += 1) await climbOneHold(friend);
   await expect(friend.locator('#screen-clear')).toBeVisible();
   await expect(friend.locator('#clear-compare')).toContainText('친구');
   expect(errors).toEqual([]);
@@ -178,6 +153,6 @@ test('깨진 링크는 알려 주고 평소처럼 시작한다', async ({ page }
   await open(page, '/#r=broken!!');
   await expect(page.locator('#toast')).toContainText('링크가 깨졌어요');
   await expect(page.locator('#challenge-banner')).toBeHidden();
-  await expect(page.getByRole('button', { name: /홀드 잡기/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^무한 멀리/ })).toBeVisible();
   expect(errors).toEqual([]);
 });

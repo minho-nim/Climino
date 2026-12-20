@@ -147,6 +147,10 @@ input:focus-visible {
   animation: meter-shake 0.4s ease-in-out infinite;
 }
 
+.meter.resting i {
+  background: repeating-linear-gradient(-45deg, #7fd9ff 0 10px, #5cc4f2 10px 20px);
+}
+
 @keyframes meter-shake {
   25% {
     transform: translateX(-2px) rotate(-1deg);
@@ -211,49 +215,6 @@ input:focus-visible {
 #hud-hint.show {
   opacity: 1;
   transform: translate(-50%, 0) scale(1);
-}
-
-/* ── 터치 버튼 ── */
-#touch-controls {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 10px;
-  padding: 0 max(16px, env(safe-area-inset-left)) 0 max(16px, env(safe-area-inset-right));
-  pointer-events: none;
-}
-
-.touch-btn {
-  pointer-events: auto;
-  width: 78px;
-  height: 78px;
-  border: 3px solid var(--ink);
-  border-radius: 50%;
-  background: var(--cream);
-  box-shadow: 0 6px 0 var(--ink);
-  font-size: 1.6rem;
-  color: var(--ink);
-  touch-action: none;
-  transition: transform 0.06s, box-shadow 0.06s;
-}
-
-.touch-btn.release {
-  width: 120px;
-  border-radius: 999px;
-  background: var(--pink);
-  color: #fff;
-  font-size: 1.35rem;
-}
-
-.touch-btn.pressed {
-  transform: translateY(5px);
-  box-shadow: 0 1px 0 var(--ink);
-  background: var(--yellow);
-  color: var(--ink);
 }
 
 /* ── 화면(첫 화면·멈춤·떨어짐) ── */
@@ -370,14 +331,14 @@ h2 {
   box-shadow: inset -6px -6px 0 rgba(36, 26, 58, 0.15);
 }
 
-.mode-btn[data-mode="swing"]::before {
-  background: var(--pink);
-  border-radius: 44% 54% 46% 50%;
+.mode-btn[data-mode="challenge"]::before {
+  /* 색깔 난이도 테이프 */
+  background: conic-gradient(var(--pink) 0 25%, var(--yellow) 0 50%, var(--mint) 0 75%, var(--blue) 0);
 }
 
-.mode-btn[data-mode="jump"]::before {
+.mode-btn[data-mode="create"]::before {
   background: var(--yellow);
-  border-radius: 52% 46% 50% 44%;
+  border-radius: 44% 54% 46% 50%;
 }
 
 .mode-btn:hover {
@@ -392,6 +353,86 @@ h2 {
 .mode-name {
   grid-column: 2;
   font-size: 1.3rem;
+}
+
+.mode-name em {
+  margin-left: 4px;
+  padding: 0 7px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background: var(--pink);
+  color: #fff;
+  font-style: normal;
+  font-size: 0.8rem;
+  vertical-align: 3px;
+}
+
+/* ── 도전 루트 고르기 ── */
+.grade-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.grade-btn {
+  display: grid;
+  grid-template-columns: 30px 1fr;
+  grid-template-areas: "sw name" "sw meta";
+  gap: 0 8px;
+  align-items: center;
+  min-height: 58px;
+  padding: 8px 10px;
+  border: 3px solid var(--ink);
+  border-radius: 16px;
+  background: var(--cream);
+  box-shadow: 0 4px 0 var(--ink);
+  text-align: left;
+  transition: transform 0.08s, box-shadow 0.08s, background 0.12s;
+}
+
+.grade-btn:hover {
+  background: #fff;
+}
+
+.grade-btn:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.grade-swatch {
+  grid-area: sw;
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--ink);
+  border-radius: 50% 42% 54% 46%;
+  background: var(--grade);
+}
+
+.grade-name {
+  grid-area: name;
+  font-size: 1.1rem;
+  white-space: nowrap;
+}
+
+.grade-meta,
+.grade-best {
+  grid-area: meta;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.grade-best {
+  justify-self: end;
+}
+
+.grade-btn.done .grade-best {
+  color: var(--ink);
+}
+
+.grade-btn.done .grade-best::before {
+  content: "✓ ";
+  color: #1e9d78;
 }
 
 .mode-desc {
@@ -555,32 +596,6 @@ h2 {
   display: grid;
   justify-items: center;
   gap: 8px;
-}
-
-.chip-row {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  border: 3px solid var(--ink);
-  border-radius: 999px;
-  background: var(--cream);
-  box-shadow: 0 4px 0 var(--ink);
-  pointer-events: auto;
-}
-
-.chip {
-  min-width: 72px;
-  min-height: 44px;
-  padding: 6px 14px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  font-size: 1.05rem;
-}
-
-.chip[aria-checked="true"] {
-  background: var(--yellow);
-  box-shadow: inset 0 0 0 3px var(--ink);
 }
 
 #editor-info {

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#d9d0f0" />
-    <meta name="description" content="끝없는 실내 클라이밍 타워를 오르는 3D 만화풍 웹게임. 루트를 만들어 친구에게 도전장을 보낼 수 있어요." />
+    <meta name="description" content="실내 클라이밍장을 오르는 3D 만화풍 웹게임. 색깔 난이도 루트, 끝없는 타워, 직접 만든 루트로 친구에게 도전장." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3 27 29H5z' fill='%23d98c5f'/%3E%3Ccircle cx='16' cy='12' r='3' fill='%23f5c542'/%3E%3C/svg%3E" />
     <title>Climino · 클라이미노</title>
   </head>
@@ -28,42 +28,45 @@
         <p id="hud-hint" role="status"></p>
       </section>
 
-      <!-- 흔들기·점프 터치 버튼 -->
-      <div id="touch-controls" hidden>
-        <button id="btn-left" class="touch-btn" type="button" aria-label="왼쪽">◀</button>
-        <button id="btn-release" class="touch-btn release" type="button">놓기</button>
-        <button id="btn-right" class="touch-btn" type="button" aria-label="오른쪽">▶</button>
-      </div>
-
       <!-- 첫 화면 -->
       <section id="screen-title" class="screen" hidden>
         <div class="card title-card">
-          <p class="eyebrow">끝없는 실내 클라이밍 타워</p>
+          <p class="eyebrow">실내 클라이밍 타워</p>
           <h1>Climino</h1>
           <div id="challenge-banner" class="challenge" hidden>
             <p class="challenge-head">친구가 보낸 도전장</p>
             <p id="challenge-text"></p>
             <button id="challenge-start" class="btn primary" type="button">도전하기</button>
           </div>
-          <p class="lead">끝없는 클라이밍 타워를 얼마나 높이 오를 수 있을까요? 모드를 골라 시작하세요.</p>
+          <p class="lead">홀드를 눌러 한 손씩 올라요. 몸무게·흔들림·발 디딤이 진짜처럼 움직여요.</p>
           <div class="mode-list">
-            <button class="mode-btn" data-mode="reach" type="button">
-              <span class="mode-name">홀드 잡기</span>
-              <span class="mode-desc">닿는 홀드를 눌러 한 손씩. 힘이 다 빠지면 떨어져요.</span>
-              <span class="mode-best" data-best="reach">최고 0m</span>
+            <button class="mode-btn" data-mode="challenge" type="button">
+              <span class="mode-name">도전 <em>빨리</em></span>
+              <span class="mode-desc">클라이밍장처럼 색깔별 난이도 루트. 꼭대기까지 시간을 재요.</span>
+              <span class="mode-best" data-best="challenge">완등 0/8</span>
             </button>
-            <button class="mode-btn" data-mode="swing" type="button">
-              <span class="mode-name">흔들기</span>
-              <span class="mode-desc">그네처럼 흔들다 놓아서 날아가 잡아요.</span>
-              <span class="mode-best" data-best="swing">최고 0m</span>
+            <button class="mode-btn" data-mode="endless" type="button">
+              <span class="mode-name">무한 <em>멀리</em></span>
+              <span class="mode-desc">끝없는 타워를 얼마나 높이 오를까요? 높을수록 홀드가 작아져요.</span>
+              <span class="mode-best" data-best="endless">최고 0m</span>
             </button>
-            <button class="mode-btn" data-mode="jump" type="button">
-              <span class="mode-name">점프</span>
-              <span class="mode-desc">홀드를 밟고 튀어 올라요. 주황 홀드는 부서져요.</span>
-              <span class="mode-best" data-best="jump">최고 0m</span>
+            <button class="mode-btn" data-mode="create" type="button">
+              <span class="mode-name">만들기 <em>공유</em></span>
+              <span class="mode-desc">홀드를 놓아 루트를 만들고 친구에게 도전장을 보내요.</span>
+              <span class="mode-best" data-best="create">새 루트</span>
             </button>
           </div>
-          <button id="open-editor" class="btn ghost" type="button">루트 만들어 친구에게 도전장 보내기</button>
+        </div>
+      </section>
+
+      <!-- 도전 루트 고르기 -->
+      <section id="screen-grades" class="screen" hidden>
+        <div class="card grades-card">
+          <p class="eyebrow">도전 · 빨리</p>
+          <h2>루트 고르기</h2>
+          <p class="lead">같은 색 홀드만 잡을 수 있어요. 아래 색일수록 쉬워요.</p>
+          <div id="grade-list" class="grade-list"></div>
+          <button id="grades-back" class="btn ghost" type="button">처음으로</button>
         </div>
       </section>
 
@@ -103,6 +106,7 @@
             </div>
             <p id="copy-status" role="status"></p>
           </div>
+          <button id="clear-next" class="btn primary" type="button" hidden>다음 난이도</button>
           <button id="clear-retry" class="btn primary" type="button">다시 오르기</button>
           <button id="clear-edit" class="btn ghost" type="button">루트 고치기</button>
           <button id="clear-home" class="btn ghost" type="button">처음으로</button>
@@ -112,11 +116,6 @@
       <!-- 루트 만들기 -->
       <section id="editor" hidden>
         <div class="editor-top">
-          <div class="chip-row" role="radiogroup" aria-label="도전 모드">
-            <button class="chip" data-edit-mode="reach" role="radio" type="button">잡기</button>
-            <button class="chip" data-edit-mode="swing" role="radio" type="button">흔들기</button>
-            <button class="chip" data-edit-mode="jump" role="radio" type="button">점프</button>
-          </div>
           <p id="editor-info" role="status">벽을 눌러 홀드를 놓아요</p>
         </div>
         <div class="editor-side">
