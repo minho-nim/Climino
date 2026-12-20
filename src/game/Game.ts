@@ -10,6 +10,7 @@ import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, re
 import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
 import { Climber } from '../render/Climber';
 import { World } from '../render/World';
+import { installLook, readLook } from '../render/looks';
 import { Sfx } from '../ui/Sfx';
 
 type Screen = 'title' | 'grades' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
@@ -101,7 +102,17 @@ export class Game {
     this.records = loadRecords(this.storage);
     // 만화 외곽선: 남색 잉크, 화면 크기에 비례한 두께
     this.outline = new OutlineEffect(this.renderer, { defaultThickness: 0.009, defaultColor: [0.09, 0.06, 0.17] });
-    this.loop = new Loop((dt) => this.update(dt), () => this.outline.render(this.world.scene, this.world.camera));
+    const look = readLook();
+    const lookTick = look ? installLook(look, this.renderer, this.world, this.climber) : null;
+    this.loop = new Loop(
+      (dt) => this.update(dt),
+      () => {
+        if (lookTick) {
+          lookTick();
+          this.renderer.render(this.world.scene, this.world.camera);
+        } else this.outline.render(this.world.scene, this.world.camera);
+      },
+    );
     // Jua 글꼴이 늦게 오면 벽의 높이 스티커를 다시 그린다
     void document.fonts?.load('64px Jua').then(() => this.world.resetMarkers()).catch(() => undefined);
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
