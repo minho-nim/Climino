@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import type { Climber } from './Climber';
 import type { World } from './World';
+import { installFlat2d } from './flat2d';
 
 /**
  * 그림체 시안(임시). 주소에 ?look=real|clay|neon 을 붙이면 재질·조명·등반가 비율·화면 글자를 바꿔 끼운다.
  * shortcut: 시안 비교용으로 매 프레임 재질을 바꿔 끼운다, 소유자가 하나를 고르면 World·Climber에 바로 넣고 이 파일은 지운다.
  */
-export type Look = 'real' | 'clay' | 'neon';
+export type Look = 'real' | 'clay' | 'neon' | 'flat2d';
 
 interface LookDef {
   tone: THREE.ToneMapping;
@@ -28,7 +29,7 @@ interface LookDef {
 }
 
 // 원래 색 → 시안 색
-const LOOKS: Record<Look, LookDef> = {
+const LOOKS: Record<Exclude<Look, 'flat2d'>, LookDef> = {
   real: {
     tone: THREE.ACESFilmicToneMapping,
     exposure: 1.05,
@@ -87,13 +88,14 @@ const GREY = new THREE.Color('#bdbab4');
 
 export function readLook(): Look | null {
   const v = new URLSearchParams(window.location.search).get('look');
-  return v === 'real' || v === 'clay' || v === 'neon' ? v : null;
+  return v === 'real' || v === 'clay' || v === 'neon' || v === 'flat2d' ? v : null;
 }
 
 /** 시안을 켜고, 매 프레임 부를 함수를 돌려준다. */
 export function installLook(look: Look, renderer: THREE.WebGLRenderer, world: World, climber: Climber): () => void {
-  const def = LOOKS[look];
-  document.body.dataset.look = look;
+  const def = LOOKS[look === 'flat2d' ? 'clay' : look];
+  document.body.dataset.look = look === 'flat2d' ? 'clay' : look;
+  const draw2d = look === 'flat2d' ? installFlat2d(world, climber) : null;
   renderer.toneMapping = def.tone;
   renderer.toneMappingExposure = def.exposure;
   if (def.fog) world.scene.fog = new THREE.Fog(def.fog[0], def.fog[1], def.fog[2]);
@@ -146,7 +148,7 @@ export function installLook(look: Look, renderer: THREE.WebGLRenderer, world: Wo
     return out;
   };
 
-  const flat = new URLSearchParams(window.location.search).get('cam') === 'flat';
+  const flat = look === 'flat2d' || new URLSearchParams(window.location.search).get('cam') === 'flat';
   const camTarget = (world as unknown as { camTarget: THREE.Vector3 }).camTarget;
   const cam = world.camera;
   const sky = new THREE.Color(def.background ?? '#000000');
@@ -164,6 +166,7 @@ export function installLook(look: Look, renderer: THREE.WebGLRenderer, world: Wo
       }
       cam.position.set(camTarget.x, camTarget.y, d);
       cam.lookAt(camTarget.x, camTarget.y, 0);
+      cam.updateMatrixWorld();
       if (world.scene.fog instanceof THREE.Fog && def.fog) {
         world.scene.fog.near = d - 1 + def.fog[1] * 0.3;
         world.scene.fog.far = d + def.fog[2];
@@ -198,5 +201,6 @@ export function installLook(look: Look, renderer: THREE.WebGLRenderer, world: Wo
     (u.skyBottom.value as THREE.Color).set(def.windows[1]);
     (u.building.value as THREE.Color).set(def.windows[2]);
     u.night.value = def.windows[3];
+    draw2d?.();
   };
 }
