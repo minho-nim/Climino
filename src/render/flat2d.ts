@@ -1,8 +1,9 @@
-import type { Vec2, Pose } from '../logic/climb';
+import type { Pose } from '../logic/climb';
 import type { Hold } from '../logic/wall';
 import { WALL } from '../config';
 import type { Climber } from './Climber';
 import type { World } from './World';
+import { Figure2D } from './figure2d';
 
 /**
  * 2D 그림 시안(임시, ?look=flat2d). 3D 화면 위에 평면 일러스트를 덮어 그린다.
@@ -44,17 +45,6 @@ function shade(hex: string, k: number): string {
   return k < 0 ? mix(hex, '#000000', -k) : mix(hex, '#ffffff', k);
 }
 
-/** 두 마디 팔다리: 뿌리→끝, 굽는 쪽(bend) 부호. 관절 위치를 돌려준다. */
-function ik(root: Vec2, end: Vec2, a: number, b: number, bend: number): Vec2 {
-  const dx = end.x - root.x;
-  const dy = end.y - root.y;
-  const d = Math.min(Math.hypot(dx, dy), a + b - 1e-3);
-  const base = Math.atan2(dy, dx);
-  const cos = (a * a + d * d - b * b) / (2 * a * d || 1);
-  const ang = base + bend * Math.acos(Math.max(-1, Math.min(1, cos)));
-  return { x: root.x + Math.cos(ang) * a, y: root.y + Math.sin(ang) * a };
-}
-
 export function installFlat2d(world: World, climber: Climber): () => void {
   const host = document.getElementById('game-canvas')!;
   const canvas = document.createElement('canvas');
@@ -90,6 +80,7 @@ export function installFlat2d(world: World, climber: Climber): () => void {
     cu(p, feet, dt, f);
   };
 
+  const figure = new Figure2D();
   let time = 0;
   let last = performance.now();
 
@@ -187,12 +178,11 @@ export function installFlat2d(world: World, climber: Climber): () => void {
     ctx.setLineDash([]);
 
     if (pose) {
-      // 벽에 진 그림자, 그다음 몸
       ctx.save();
-      ctx.translate(0.07 * s, 0.09 * s);
-      drawClimber(pose, true);
+      ctx.translate(o.x, o.y);
+      ctx.scale(s, -s);
+      figure.draw(ctx, pose, fallen);
       ctx.restore();
-      drawClimber(pose, false);
     }
 
     function drawHold(h: Hold): void {
@@ -270,102 +260,5 @@ export function installFlat2d(world: World, climber: Climber): () => void {
       }
     }
 
-    function limb(a: Vec2, j: Vec2, b: Vec2, w1: number, w2: number, c1: string, c2: string): void {
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = c1;
-      ctx.lineWidth = w1 * s;
-      ctx.beginPath();
-      ctx.moveTo(X(a.x), Y(a.y));
-      ctx.lineTo(X(j.x), Y(j.y));
-      ctx.stroke();
-      ctx.strokeStyle = c2;
-      ctx.lineWidth = w2 * s;
-      ctx.beginPath();
-      ctx.moveTo(X(j.x), Y(j.y));
-      ctx.lineTo(X(b.x), Y(b.y));
-      ctx.stroke();
-    }
-
-    function drawClimber(p: Pose, ghost: boolean): void {
-      const col = (c: string) => (ghost ? 'rgba(70,55,40,0.16)' : c);
-      const b = p.body;
-      const handMid = (p.handL.x + p.handR.x) / 2;
-      const lean = fallen ? 0 : Math.max(-0.35, Math.min(0.35, (handMid - b.x) * 0.35));
-      const up = { x: Math.sin(lean), y: Math.cos(lean) };
-      const rt = { x: up.y, y: -up.x };
-      const at = (u: number, r: number): Vec2 => ({ x: b.x + up.x * u + rt.x * r, y: b.y + up.y * u + rt.y * r });
-      const neck = at(0.33, 0);
-      const headC = at(0.47, 0);
-      const sh = [at(0.27, -0.16), at(0.27, 0.16)];
-      const hip = [at(-0.17, -0.09), at(-0.17, 0.09)];
-      const hands = [p.handL, p.handR];
-
-      // 다리(무릎은 바깥으로)
-      for (let i = 0; i < 2; i += 1) {
-        const side = i === 0 ? -1 : 1;
-        const foot = p.feet[i] ?? { x: hip[i].x + side * 0.18, y: hip[i].y - 0.72 };
-        const knee = ik(hip[i], foot, 0.41, 0.41, side < 0 ? -1 : 1);
-        limb(hip[i], knee, foot, 0.16, 0.13, col(C.pants), col(C.pantsDark));
-        // 신발
-        ctx.fillStyle = col(C.shoe);
-        ctx.beginPath();
-        ctx.ellipse(X(foot.x + side * 0.04), Y(foot.y), 0.1 * s, 0.055 * s, 0, 0, Math.PI * 2);
-        ctx.fill();
-        if (!ghost) {
-          ctx.fillStyle = C.sole;
-          ctx.fillRect(X(foot.x + side * 0.04) - 0.09 * s, Y(foot.y) + 0.03 * s, 0.18 * s, 0.025 * s);
-        }
-      }
-      // 몸통(엉덩이 → 어깨)
-      ctx.fillStyle = col(C.pants);
-      ctx.beginPath();
-      ctx.ellipse(X(at(-0.15, 0).x), Y(at(-0.15, 0).y), 0.16 * s, 0.12 * s, -lean, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = col(C.shirt);
-      ctx.beginPath();
-      const t = [at(0.3, -0.19), at(0.3, 0.19), at(-0.1, 0.15), at(-0.12, 0), at(-0.1, -0.15)];
-      ctx.moveTo(X(t[0].x), Y(t[0].y));
-      ctx.quadraticCurveTo(X(at(0.36, 0).x), Y(at(0.36, 0).y), X(t[1].x), Y(t[1].y));
-      ctx.lineTo(X(t[2].x), Y(t[2].y));
-      ctx.quadraticCurveTo(X(t[3].x), Y(t[3].y - 0.04), X(t[4].x), Y(t[4].y));
-      ctx.closePath();
-      ctx.fill();
-      if (!ghost) {
-        // 분필 주머니
-        ctx.fillStyle = C.bag;
-        const bag = at(-0.14, 0.17);
-        ctx.beginPath();
-        ctx.ellipse(X(bag.x), Y(bag.y), 0.06 * s, 0.075 * s, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // 팔(팔꿈치는 바깥 아래로)
-      for (let i = 0; i < 2; i += 1) {
-        const side = i === 0 ? -1 : 1;
-        const elbow = ik(sh[i], hands[i], 0.36, 0.36, side < 0 ? 1 : -1);
-        limb(sh[i], elbow, hands[i], 0.12, 0.095, col(C.shirtDark), col(C.skin));
-        ctx.fillStyle = col(C.chalk);
-        ctx.beginPath();
-        ctx.arc(X(hands[i].x), Y(hands[i].y), 0.06 * s, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // 목·머리(뒤통수가 보임: 벽을 보고 있으니 얼굴 없음)
-      ctx.strokeStyle = col(C.skinDark);
-      ctx.lineWidth = 0.08 * s;
-      ctx.beginPath();
-      ctx.moveTo(X(at(0.26, 0).x), Y(at(0.26, 0).y));
-      ctx.lineTo(X(neck.x), Y(neck.y));
-      ctx.stroke();
-      ctx.fillStyle = col(C.skin);
-      ctx.beginPath();
-      ctx.ellipse(X(headC.x), Y(headC.y), 0.115 * s, 0.13 * s, -lean, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = col(C.hair);
-      ctx.beginPath();
-      ctx.ellipse(X(headC.x), Y(headC.y + 0.02), 0.118 * s, 0.12 * s, -lean, Math.PI * 0.95, Math.PI * 2.05);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(X(headC.x), Y(headC.y + 0.01), 0.112 * s, 0.1 * s, -lean, 0, Math.PI * 2);
-      ctx.fill();
-    }
   };
 }
