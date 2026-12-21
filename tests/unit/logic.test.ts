@@ -232,6 +232,42 @@ test('몸통: 끌면 무게중심이 그쪽으로 가고, 당겼다 놓으면 �
   assert.equal(c.status, 'climbing');
 });
 
+test('직접 조종: 빈손을 끌면 따라가다 홀드에 닿으면 잡고, 두 손을 다 놓으면 떨어진다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }, { id: 4, x: 0.45, y: 2.95, kind: 'jug' }];
+  const c = new Climb(() => holds);
+  run(c, 1);
+  // 오른손을 떼고 새 홀드 쪽으로 끈다
+  const ev = run(c, 1, { kind: 'reach', hand: 1, at: { x: 0.45, y: 2.95 } });
+  assert.ok(ev.includes('grab'), ev.join());
+  assert.equal(c.hands.map((h) => h?.id)[1], 4);
+  // 왼손을 놓으면 털며 쉬고, 오른손까지 놓으면 떨어진다
+  const ev2 = run(c, 0.2, { kind: 'let', hand: 0 });
+  assert.ok(ev2.includes('shake'), ev2.join());
+  const ev3 = run(c, 0.2, { kind: 'let', hand: 1 });
+  assert.ok(ev3.includes('fall'), ev3.join());
+  assert.equal(c.failReason, 'letGo');
+});
+
+test('직접 조종: 몸을 끌어올리다 두 손을 놓으면 튀어 오르고, 꼭짓점에서 손을 뻗어 잡는다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }, { id: 4, x: 0.1, y: 3.25, kind: 'jug' }];
+  const c = new Climb(() => holds);
+  run(c, 1);
+  const y0 = c.p.y;
+  run(c, 0.25, { kind: 'body', at: { x: c.p.x, y: c.p.y + 0.8 } });
+  const ev: string[] = [];
+  ev.push(...c.update(DT, { kind: 'let', hand: 0 }));
+  ev.push(...c.update(DT, { kind: 'let', hand: 1 }));
+  assert.ok(ev.includes('pop') && c.flight, ev.join());
+  // 꼭짓점 즈음 손을 홀드로 뻗는다
+  for (let t = 0; t < 1.5 && c.status === 'climbing'; t += DT) {
+    const f = c.flight;
+    ev.push(...c.update(DT, f && f.t >= f.tApex - 0.12 && !c.aim[1] ? { kind: 'reach', hand: 1, at: { x: 0.1, y: 3.25 } } : null));
+  }
+  assert.ok(ev.includes('catch'), ev.join());
+  assert.equal(c.status, 'climbing');
+  assert.ok(c.p.y > y0, `${y0.toFixed(2)} → ${c.p.y.toFixed(2)}`);
+});
+
 test('완등: 꼭대기는 두 손으로 잡아야 한다', () => {
   const holds: Hold[] = [...START, { id: 2, x: 0.3, y: 3.3, kind: 'top' }];
   const c = new Climb(() => holds);

@@ -46,7 +46,9 @@ interface ThreeGameTestHooks {
   holdScreenPos(id: number): { x: number; y: number } | null;
   wallScreenPos(x: number, y: number): { x: number; y: number };
   /** 지금 손이 닿는 홀드(뛰어 잡기 말고). 손을 옮기는 중이면 빈 목록. */
-  reachable(): { id: number; x: number; y: number; kind: string }[];
+  reachable(): { id: number; x: number; y: number; kind: string; hand: 0 | 1 }[];
+  /** 잡은 손 홀드 중 가장 높은 곳(m) */
+  heldTop(): number;
   /** 지금 발이 닿는 홀드 */
   footReachable(): { id: number; x: number; y: number; kind: string }[];
   /** 그린 손·발·몸통의 화면 위치: handL · handR · footL · footR · body */

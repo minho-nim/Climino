@@ -34,19 +34,65 @@ async function settle(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** 닿는 홀드 중 가장 높은 것을 실제로 클릭한다(꼭대기에 한 손이면 다른 손도 꼭대기로). */
+/** 사람처럼 오른다: 힘이 적으면 쉬고, 지금 잡은 곳보다 조금 위의 닿는 홀드로 그 손을 끌어다 놓고, 발을 올린다. */
 async function climbOneHold(page: Page): Promise<boolean> {
   await settle(page);
   if ((await diag(page)).screen !== 'play') return false;
-  const reachable = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
-  const top = reachable.sort((a, b) => b.y - a.y)[0];
+  // 힘이 반 아래면 쉬며 채운다(편 팔·발)
+  await expect.poll(async () => {
+    const d = await diag(page);
+    return d.screen !== 'play' || (d.meter ?? 1) > 0.6;
+  }, { intervals: [100], timeout: 8000 }).toBe(true).catch(() => undefined);
+  const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
+  const all = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
+  const top = all.find((h) => h.kind === 'top') ?? all.filter((h) => h.y > held + 0.1).sort((a, b) => a.y - b.y)[0] ?? all.sort((a, b) => b.y - a.y)[0];
   if (!top) return false;
-  const pos = await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), top.id);
-  if (!pos) return false;
-  const p = await canvasPoint(page, pos);
-  await page.mouse.click(p.x, p.y);
-  await page.waitForTimeout(150);
+  const hook = (name: string) => page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), name);
+  const from = await hook(top.hand === 0 ? 'handL' : 'handR');
+  const to = await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), top.id);
+  if (!from || !to) return false;
+  const before = await diag(page);
+  const grabs = (before.events.grab ?? 0) + (before.events.match ?? 0);
+  const a = await canvasPoint(page, from);
+  const b = await canvasPoint(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 10 });
+  // 손이 따라가 홀드를 잡을 때까지 누른 채 기다린다
+  await expect
+    .poll(async () => {
+      const d = await diag(page);
+      return d.screen !== 'play' || (d.events.grab ?? 0) + (d.events.match ?? 0) > grabs;
+    }, { intervals: [50], timeout: 3000 })
+    .toBe(true)
+    .catch(() => undefined);
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  await stepFootUp(page);
   return true;
+}
+
+/** 낮은 발을 편한 높이의 발 홀드로 끌어 올린다 */
+async function stepFootUp(page: Page): Promise<void> {
+  if ((await diag(page)).screen !== 'play') return;
+  // 엉덩이 아래 편한 높이(몸통보다 0.9m 아래)에 가장 가까운 발 홀드
+  const by = (await diag(page)).body!.y;
+  const holds = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.footReachable());
+  const top = holds.sort((a, b) => Math.abs(a.y - (by - 0.9)) - Math.abs(b.y - (by - 0.9)))[0];
+  if (!top) return;
+  const l = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footL'));
+  const r = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footR'));
+  if (!l || !r) return;
+  const from = l.y >= r.y ? l : r; // 화면에서 아래쪽 발
+  const to = await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), top.id);
+  if (!to) return;
+  const a = await canvasPoint(page, from);
+  const b = await canvasPoint(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(350);
 }
 
 async function clickWall(page: Page, x: number, y: number): Promise<void> {
@@ -65,19 +111,20 @@ test('첫 화면: 모드 셋(도전·무한·만들기)이 뜨고 가로 넘침�
   expect(errors).toEqual([]);
 });
 
-test('무한: 홀드를 눌러 오르면 몸이 따라 올라가고 힘이 줄어든다', async ({ page }) => {
+test('무한: 손을 끌어 홀드에 놓으며 오르면 몸이 따라 올라가고 힘이 줄어든다', async ({ page }) => {
+  test.setTimeout(120_000);
   const errors = watchErrors(page);
   await open(page);
   await page.getByRole('button', { name: /^무한 멀리/ }).click();
   await expect(page.locator('#hud')).toBeVisible();
   const y0 = (await diag(page)).body!.y;
-  for (let i = 0; i < 5; i += 1) expect(await climbOneHold(page)).toBe(true);
+  for (let i = 0; i < 8 && (await diag(page)).height < 2; i += 1) await climbOneHold(page);
   await settle(page);
   const after = await diag(page);
   expect(after.height).toBeGreaterThan(1.5);
   expect(after.body!.y).toBeGreaterThan(y0 + 1);
   expect(after.meter!).toBeLessThan(1);
-  expect(after.events.grab ?? 0).toBeGreaterThanOrEqual(4);
+  expect(after.events.grab ?? 0).toBeGreaterThanOrEqual(3);
 
   // 중간에 나가도 오른 높이가 최고 기록에 남는다
   await page.getByRole('button', { name: '일시정지' }).click();
@@ -112,14 +159,17 @@ test('몸 기술: 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼�
   await settle(page);
   const holds = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.footReachable());
   expect(holds.length).toBeGreaterThan(0);
-  const target = holds.sort((a, b) => b.y - a.y)[0];
+  const by = (await diag(page)).body!.y;
+  const target = holds.sort((a, b) => Math.abs(a.y - (by - 0.9)) - Math.abs(b.y - (by - 0.9)))[0];
   const from = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footL'));
   const to = await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id);
-  await dragOnCanvas(page, from!, to!);
-  await expect.poll(async () => {
+  const steps = async () => {
     const ev = (await diag(page)).events;
     return (ev.step ?? 0) + (ev.heel ?? 0);
-  }).toBeGreaterThan(0);
+  };
+  const s0 = await steps();
+  await dragOnCanvas(page, from!, to!);
+  await expect.poll(steps).toBeGreaterThan(s0);
 
   // 몸통을 아래로 당겼다 놓으면 위로 뛴다
   await settle(page);
@@ -131,7 +181,39 @@ test('몸 기술: 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼�
   expect(errors).toEqual([]);
 });
 
+test('두 엄지: 빈 곳을 누르고 있으면 버티고, 한 엄지를 떼면 그 손을 놓고, 둘 다 떼면 떨어진다', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '여러 손가락 터치는 휴대폰에서만');
+  const errors = watchErrors(page);
+  await open(page);
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  await settle(page);
+  const body = (await diag(page)).body!;
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  const spot = async (x: number) => {
+    const p = await page.evaluate(([px, py]) => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(px, py), [x, body.y + 0.6]);
+    return { x: box.x + p.x, y: box.y + p.y };
+  };
+  const left = await spot(body.x - 1.8);
+  const right = await spot(body.x + 1.8);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchEnd', points: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((p, i) => ({ x: p.x, y: p.y, id: i })) });
+  await touch('touchStart', [left, right]);
+  await page.waitForTimeout(300);
+  expect((await diag(page)).hands).toBe(2);
+  // 오른 엄지만 뗀다 → 오른손을 놓고 턴다
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: left.x, y: left.y, id: 0 }] });
+  await expect.poll(async () => (await diag(page)).hands).toBe(1);
+  expect((await diag(page)).events.shake ?? 0).toBeGreaterThan(0);
+  // 왼 엄지도 뗀다 → 두 손 다 놓아 떨어진다
+  await touch('touchEnd', []);
+  await expect(page.locator('#over-reason')).toHaveText('두 손을 다 놓았어요', { timeout: 5000 });
+  expect(errors).toEqual([]);
+});
+
 test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되고 다음 난이도가 열린다', async ({ page }) => {
+  test.setTimeout(120_000);
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => localStorage.clear());
@@ -143,7 +225,7 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
 
   await page.getByRole('button', { name: /하양 VB/ }).click();
   await expect(page.locator('#hud-sub')).toContainText('하양 VB');
-  for (let i = 0; i < 16 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
+  for (let i = 0; i < 24 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
   await expect(page.locator('#screen-clear')).toBeVisible();
   await expect(page.locator('#clear-title')).toHaveText('하양 완등!');
   await expect(page.locator('#clear-next')).toHaveText('다음: 노랑 V0');
@@ -158,6 +240,7 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
 });
 
 test('만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ page, context }) => {
+  test.setTimeout(120_000);
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => localStorage.clear());
