@@ -15,7 +15,8 @@
     "balance": "node tests/unit/balance.mjs"
   },
   "dependencies": {
-    "@fontsource/jua": "^5.3.1"
+    "@fontsource/jua": "^5.3.1",
+    "gifenc": "^1.0.3"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

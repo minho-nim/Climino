@@ -361,6 +361,21 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   await expect(page.locator('#clear-next')).toHaveText('다음: 노랑 V0');
   await expect(page.locator('#share-box')).toBeHidden();
 
+  // 다시보기: 방금 오른 장면을 GIF로 만들어 저장·공유할 수 있다
+  await page.locator('#screen-clear .replay-make').click();
+  await expect(page.locator('#screen-clear .replay-img')).toBeVisible({ timeout: 15000 });
+  const head = await page.evaluate(async () => {
+    const a = document.querySelector<HTMLAnchorElement>('#screen-clear .replay-save')!;
+    const buf = new Uint8Array(await (await fetch(a.href)).arrayBuffer());
+    const img = document.querySelector<HTMLImageElement>('#screen-clear .replay-img')!;
+    return { magic: String.fromCharCode(...buf.slice(0, 6)), size: buf.length, w: img.naturalWidth, download: a.download };
+  });
+  expect(head.magic).toBe('GIF89a');
+  expect(head.size).toBeGreaterThan(10_000);
+  expect(head.w).toBeGreaterThan(100);
+  expect(head.download).toMatch(/^climino-\d+\.gif$/);
+  await expect(page.locator('#screen-clear .replay-save')).toBeVisible();
+
   await page.locator('#clear-next').click();
   await expect(page.locator('#hud-sub')).toContainText('노랑 V0');
   await page.getByRole('button', { name: '일시정지' }).click();

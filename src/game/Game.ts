@@ -6,6 +6,7 @@ import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/
 import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
 import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
 import { Wall2D } from '../render/Wall2D';
+import { Replay } from './Replay';
 import { Sfx } from '../ui/Sfx';
 
 const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
@@ -125,6 +126,11 @@ export class Game {
   private pendingStart: [RunKind, Grade | null, Route | null] | null = null;
   /** 손가락을 뗀 뒤에도 노린 홀드까지 손이 마저 가는 남은 시간(초). 못 잡으면 그만 뻗는다 */
   private lateGrab: [number, number] = [0, 0];
+  /** 다시보기 GIF용 장면 모으기, 끝난 뒤 조금 더 담는 시간, 만든 GIF 주소 */
+  private readonly replay = new Replay();
+  private replayTail = 0;
+  private replayUrl = '';
+  private replayBlob: Blob | null = null;
 
   // 입력
   /** 이번 프레임부터 하나씩 몸에 보낼 입력(홀드 누르기·명령) */
@@ -242,6 +248,7 @@ export class Game {
     this.endGrip();
     this.snapCamera = true;
     this.world.syncHolds(holds());
+    this.replay.clear();
     this.world.setBest(kind === 'endless' ? this.records.endless : null, WALL.startHoldY);
     this.world.setClimber(climb.pose);
   }
@@ -357,6 +364,7 @@ export class Game {
   }
 
   private setScreen(screen: Screen): void {
+    if (screen === 'over' || screen === 'clear') this.resetReplayUi();
     this.screen = screen;
     $('#screen-title').hidden = screen !== 'title';
     $('#screen-grades').hidden = screen !== 'grades';
@@ -442,6 +450,13 @@ export class Game {
     if (padH !== this.world.padH) $('#hud').style.setProperty('--pad-h', `${padH}px`);
     this.world.padH = padH;
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
+    // 다시보기: 오르는 동안과 떨어지거나 꼭대기에 닿은 뒤 1.5초까지 모은다(조종판·알림 줄은 빼고)
+    if (run && this.screen === 'play') this.replayTail = 1.5;
+    if (run && (this.screen === 'play' || ((this.screen === 'over' || this.screen === 'clear') && this.replayTail > 0))) {
+      if (this.screen !== 'play') this.replayTail -= dt;
+      const h = this.canvas.clientHeight || 1;
+      this.replay.capture(this.canvas, dt, Math.min(0.6, this.world.padH / h));
+    }
     this.snapCamera = false;
     this.publishDiagnostics();
   }
@@ -916,6 +931,79 @@ export class Game {
     this.queue({ kind: 'reach', hand, at: null });
   }
 
+  // ───────────── 다시보기 GIF ─────────────
+
+  private replayCaption(): string {
+    const run = this.run;
+    if (!run) return 'Climino';
+    if (run.climb.status === 'topped') {
+      const what = run.grade ? `${run.grade.name} ${run.grade.v} 완등` : '루트 완등';
+      return `Climino · ${what} ${formatTime(run.elapsedMs)}`;
+    }
+    return `Climino · ${run.climb.height.toFixed(1)}m${run.kind === 'endless' ? ' 무한' : ''}`;
+  }
+
+  private replayBox(): HTMLElement {
+    return $(this.screen === 'clear' ? '#screen-clear .replay-box' : '#screen-over .replay-box');
+  }
+
+  private resetReplayUi(): void {
+    if (this.replayUrl) URL.revokeObjectURL(this.replayUrl);
+    this.replayUrl = '';
+    for (const box of document.querySelectorAll<HTMLElement>('.replay-box')) {
+      box.querySelector<HTMLImageElement>('.replay-img')!.hidden = true;
+      box.querySelector<HTMLElement>('.replay-actions')!.hidden = true;
+      const make = box.querySelector<HTMLButtonElement>('.replay-make')!;
+      make.hidden = false;
+      make.disabled = false;
+      box.querySelector('.replay-status')!.textContent = '';
+    }
+  }
+
+  private async makeReplay(): Promise<void> {
+    const box = this.replayBox();
+    const make = box.querySelector<HTMLButtonElement>('.replay-make')!;
+    const status = box.querySelector('.replay-status')!;
+    // 끝난 뒤 장면까지 담기도록 잠깐 기다린다
+    while (this.replayTail > 0 && (this.screen === 'over' || this.screen === 'clear')) await new Promise((r) => setTimeout(r, 100));
+    if (this.replay.length === 0) {
+      status.textContent = '담긴 장면이 없어요';
+      return;
+    }
+    make.disabled = true;
+    status.textContent = 'GIF 만드는 중…';
+    const blob = await this.replay.toGif(this.replayCaption());
+    if (!blob) {
+      status.textContent = 'GIF를 만들지 못했어요';
+      make.disabled = false;
+      return;
+    }
+    this.replayBlob = blob;
+    if (this.replayUrl) URL.revokeObjectURL(this.replayUrl);
+    this.replayUrl = URL.createObjectURL(blob);
+    const img = box.querySelector<HTMLImageElement>('.replay-img')!;
+    img.src = this.replayUrl;
+    img.hidden = false;
+    make.hidden = true;
+    const save = box.querySelector<HTMLAnchorElement>('.replay-save')!;
+    save.href = this.replayUrl;
+    save.download = `climino-${Date.now()}.gif`;
+    const file = new File([blob], 'climino.gif', { type: 'image/gif' });
+    box.querySelector<HTMLButtonElement>('.replay-share')!.hidden = !(navigator.canShare?.({ files: [file] }) ?? false);
+    box.querySelector<HTMLElement>('.replay-actions')!.hidden = false;
+    status.textContent = `${(blob.size / 1024 / 1024).toFixed(1)}MB · 마지막 몇 초`;
+  }
+
+  private async shareReplay(): Promise<void> {
+    if (!this.replayBlob) return;
+    const file = new File([this.replayBlob], 'climino.gif', { type: 'image/gif' });
+    try {
+      await navigator.share({ files: [file], title: 'Climino 다시보기', text: this.replayCaption() });
+    } catch {
+      // 사용자가 공유 창을 닫으면 아무것도 하지 않는다
+    }
+  }
+
   private endGrip(): void {
     this.lateGrab = [0, 0];
     this.ctls.clear();
@@ -952,6 +1040,8 @@ export class Game {
       this.showHowto();
     });
     $('#howto-start').addEventListener('click', () => this.closeHowto());
+    for (const b of document.querySelectorAll('.replay-make')) b.addEventListener('click', () => void this.makeReplay());
+    for (const b of document.querySelectorAll('.replay-share')) b.addEventListener('click', () => void this.shareReplay());
     $('#howto-back').addEventListener('click', () => {
       this.pendingStart = null;
       this.showTitle();
