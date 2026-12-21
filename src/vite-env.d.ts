@@ -54,6 +54,7 @@ interface ThreeGameTestHooks {
   footReachable(): { id: number; x: number; y: number; kind: string }[];
   /** 그린 손·발·몸통의 화면 위치: handL · handR · footL · footR · body */
   limbScreenPos(name: string): { x: number; y: number } | null;
+  aimDebug(): string;
   padRect(i: number): { x: number; y: number; w: number; h: number } | null;
 }
 

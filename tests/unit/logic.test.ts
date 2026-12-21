@@ -71,13 +71,19 @@ test('힘: 발을 디디고 큰 홀드면 쉬고, 작은 홀드에 팔로만 매
   run(rest, 3);
   assert.ok(rest.resting, '쉬는 자세');
   assert.ok(rest.stamina > 60, `힘이 찬다: ${rest.stamina.toFixed(1)}`);
+  // 화면에 보여 줄 까닭: 쉬는 중, 힘이 찬다
+  assert.equal(rest.staminaWhy, 'rest');
+  assert.ok(rest.staminaRate > 0);
 
   const crimps: Hold[] = [
     { id: 0, x: -0.25, y: 2.2, kind: 'crimp' },
     { id: 1, x: 0.3, y: 2.32, kind: 'crimp' },
   ];
   const hang = new Climb(() => crimps);
-  let t = 0;
+  run(hang, 0.5);
+  assert.ok(hang.staminaWhy === 'noFeet' || hang.staminaWhy === 'crimp', hang.staminaWhy);
+  assert.ok(hang.staminaRate < -4, `${hang.staminaRate}`);
+  let t = 0.5;
   while (hang.status === 'climbing' && t < 60) {
     hang.update(DT, null);
     t += DT;
@@ -183,6 +189,7 @@ test('털기: 한 손을 떼고 털면 힘이 찬다', () => {
   run(c, 3);
   assert.equal(c.status, 'climbing');
   assert.ok(c.stamina > 45, `힘: ${c.stamina.toFixed(1)}`);
+  assert.equal(c.staminaWhy, 'shake');
   // 다시 잡으면 털기가 끝난다
   run(c, 1, { kind: 'limb', limb: 0, hold: holds[0] });
   assert.equal(c.hands.map((h) => h?.id)[0], 0);

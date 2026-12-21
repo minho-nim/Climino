@@ -211,7 +211,7 @@ test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡�
   const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id))!;
   const start = { x: box.x + box.width * (target.hand === 0 ? 0.25 : 0.75), y: box.y + box.height - 60 };
   // 조준 보정: 홀드에서 조금 비껴 밀어도 그 홀드로 붙는다
-  const end = { x: start.x + (hold.x - hand.x) / 2.5 + 6, y: start.y + (hold.y - hand.y) / 2.5 - 4 };
+  const end = { x: start.x + (hold.x - hand.x) / 1.6 + 6, y: start.y + (hold.y - hand.y) / 1.6 - 4 };
   const cdp = await page.context().newCDPSession(page);
   const grabs = (await diag(page)).events.grab ?? 0;
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x, y: start.y, id: 1 }] });
@@ -225,6 +225,38 @@ test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡�
   const d = await diag(page);
   expect(d.hands).toBe(2);
   expect(d.status).toBe('climbing');
+  expect(errors).toEqual([]);
+});
+
+test('휴대폰 조종판: 홀드 쪽으로 휙 밀고 바로 떼도 손이 마저 가서 잡는다', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '조종판은 터치 화면에서만');
+  const errors = watchErrors(page);
+  await open(page);
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  await settle(page);
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  const all = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
+  const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
+  const target = all.filter((h) => h.y > held + 0.1).sort((a, b) => a.y - b.y)[0];
+  const hand = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), target.hand === 0 ? 'handL' : 'handR'))!;
+  const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id))!;
+  const pad = (await page.evaluate((i) => window.__THREE_GAME_TEST_HOOKS__!.padRect(i), target.hand))!;
+  const start = { x: box.x + pad.x + pad.w / 2, y: box.y + pad.y + pad.h * 0.7 };
+  const end = { x: start.x + (hold.x - hand.x) / 1.6, y: start.y + (hold.y - hand.y) / 1.6 };
+  const cdp = await page.context().newCDPSession(page);
+  const grabs = async () => {
+    const ev = (await diag(page)).events;
+    return (ev.grab ?? 0) + (ev.match ?? 0);
+  };
+  const g0 = await grabs();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x, y: start.y, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: end.x, y: end.y, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(grabs, { timeout: 2500 }).toBeGreaterThan(g0);
+  await page.waitForTimeout(300);
+  expect((await diag(page)).hands).toBe(2);
   expect(errors).toEqual([]);
 });
 
@@ -281,7 +313,7 @@ test('고급 모드 휴대폰: 발 조종판을 밀었다 떼면 그 발이 홀�
   expect(target).toBeTruthy();
   const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target!.id))!;
   const start = { x: box.x + padL.x + padL.w / 2, y: box.y + padL.y + padL.h / 2 };
-  const end = { x: start.x + (hold.x - foot.x) / 2.5, y: start.y + (hold.y - foot.y) / 2.5 };
+  const end = { x: start.x + (hold.x - foot.x) / 1.6, y: start.y + (hold.y - foot.y) / 1.6 };
   const steps = async () => {
     const ev = (await diag(page)).events;
     return (ev.step ?? 0) + (ev.heel ?? 0);

@@ -137,6 +137,7 @@ input:focus-visible {
   line-height: 18px;
   text-align: center;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .meter.low i {

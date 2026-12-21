@@ -11,6 +11,9 @@ import { canFoot, canHand, type Hold } from './wall.ts';
  */
 
 export type Status = 'climbing' | 'fallen' | 'topped';
+/** 힘이 바뀌는 까닭: 쉬는 중·손 털기(참) / 한 손·발 없음·작은 홀드·팔 굽힘·매달림(줄어듦) */
+export type StaminaWhy = 'rest' | 'shake' | 'oneHand' | 'noFeet' | 'crimp' | 'bent' | 'hang';
+
 export type FailReason = 'stamina' | 'slip' | 'missed' | 'letGo' | null;
 
 export interface Vec2 {
@@ -102,6 +105,10 @@ export class Climb {
   effort: [number, number] = [0, 0];
   /** 지금 쉬면서 힘이 차오르는 자세인지(두 손 큰 홀드 + 부담 작음). */
   resting = false;
+  /** 힘이 지금 왜 줄거나 차는지(화면에 보여 줌) */
+  staminaWhy: StaminaWhy = 'hang';
+  /** 힘이 초당 얼마나 바뀌는지(+ 차고, - 줄고) */
+  staminaRate = 0;
   moving: { hand: 0 | 1; target: Hold; from: Vec2; fromHold: Hold | null; t: number; dur: number } | null = null;
   flight: { t: number; tApex: number; target: Hold | null; launchY: number } | null = null;
   footMoving: { foot: 0 | 1; target: Hold; from: Vec2; t: number; dur: number; auto?: boolean } | null = null;
@@ -997,7 +1004,14 @@ export class Climb {
     const holdBig = (l ?? r)?.kind !== 'crimp';
     this.resting = resting || (shaking && holdBig);
     const regen = resting ? PHYS.restRegen : shaking ? PHYS.shakeRegen * (holdBig ? 1 : 0.4) : 0;
-    this.stamina += (regen - PHYS.pump * e2) * dt;
+    this.staminaRate = regen - PHYS.pump * e2;
+    this.staminaWhy = this.resting
+      ? shaking && !resting ? 'shake' : 'rest'
+      : !l || !r ? 'oneHand'
+        : !this.feet[0] && !this.feet[1] ? 'noFeet'
+          : l.kind === 'crimp' || r.kind === 'crimp' ? 'crimp'
+            : !straight ? 'bent' : 'hang';
+    this.stamina += this.staminaRate * dt;
     this.stamina = Math.min(PHYS.staminaMax, this.stamina);
     if (this.stamina <= 0) {
       this.stamina = 0;

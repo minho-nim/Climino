@@ -1,6 +1,6 @@
 import { GRADES, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
-import { Climb, type ClimbEvent, type Cmd, type FailReason, type Limb, type Vec2 } from '../logic/climb';
+import { Climb, type ClimbEvent, type Cmd, type FailReason, type Limb, type StaminaWhy, type Vec2 } from '../logic/climb';
 import { buildGradeRoute, gradeById } from '../logic/grades';
 import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/records';
 import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
@@ -10,7 +10,11 @@ import { Sfx } from '../ui/Sfx';
 
 const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
 /** 조종판에서 손가락 1px을 밀면 손이 몇 px만큼 뻗는지 */
-const PAD_GAIN = 2.5;
+const PAD_GAIN = 1.6;
+/** 손이 가는 길에서 이만큼(m) 옆의 홀드까지 '앞에 있는 홀드'로 보고 막힌다 */
+const PATH_WIDTH = 0.22;
+/** 민 거리의 이만큼 배까지 그 방향 앞의 홀드를 찾는다(덜 밀어도 닿게) */
+const PATH_AHEAD = 1.6;
 
 /**
  * 손가락 하나가 조종하는 것.
@@ -20,7 +24,7 @@ const PAD_GAIN = 2.5;
 type Ctl =
   /** 아래쪽 조종판: 손가락을 민 만큼 손이 뻗는다(트랙패드처럼). 떼도 잡은 손은 그대로 */
   | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null }
-  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null }
+  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null; target?: Hold | null }
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
 
@@ -65,6 +69,25 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   return el;
 };
 
+const STAMINA_WHY: Record<StaminaWhy, string> = {
+  rest: '쉬는 중',
+  shake: '손 터는 중',
+  oneHand: '한 손',
+  noFeet: '발 없음',
+  crimp: '작은 홀드',
+  bent: '팔 굽힘',
+  hang: '매달림',
+};
+
+/** 힘 막대 글자: 왜 줄거나 차는지 + 빠르기(▲ 참, ▼ 줆, 많을수록 빠름) */
+function staminaLabel(c: Climb): string {
+  if (c.status !== 'climbing' || c.flight) return '힘';
+  const r = c.staminaRate;
+  const n = Math.abs(r) < 0.5 ? 0 : Math.abs(r) < 4 ? 1 : Math.abs(r) < 10 ? 2 : 3;
+  const arrows = (r > 0 ? '▲' : '▼').repeat(n);
+  return `힘 ${arrows} ${STAMINA_WHY[c.staminaWhy]}`.replace(/  +/g, ' ');
+}
+
 function formatTime(ms: number): string {
   const total = Math.max(0, ms) / 1000;
   const m = Math.floor(total / 60);
@@ -100,6 +123,8 @@ export class Game {
   private lastShareLink = '';
   /** 플레이 방법을 보여 준 뒤 시작할 판 */
   private pendingStart: [RunKind, Grade | null, Route | null] | null = null;
+  /** 손가락을 뗀 뒤에도 노린 홀드까지 손이 마저 가는 남은 시간(초). 못 잡으면 그만 뻗는다 */
+  private lateGrab: [number, number] = [0, 0];
 
   // 입력
   /** 이번 프레임부터 하나씩 몸에 보낼 입력(홀드 누르기·명령) */
@@ -225,8 +250,8 @@ export class Game {
   private showHowto(): void {
     const advanced = this.settings().advanced;
     $('[data-howto="reach"]').textContent = this.coarse
-      ? '화면 아래 왼손·오른손 판을 위로 밀어요. 그 손이 뻗어 흰 고리가 있는 홀드에 닿으면 잡아요. 손가락을 떼도 잡은 채예요.'
-      : '손을 마우스로 끌어 흰 고리가 있는 홀드에 놓아요. 닿으면 잡아요.';
+      ? '화면 아래 왼손·오른손 판을 잡고 싶은 홀드 쪽으로 밀어요. 그 방향 앞에 있는 흰 고리 홀드를 잡아요(멀리 밀어도 첫 홀드에서 멈춰요). 손가락을 떼도 잡은 채예요.'
+      : '손을 마우스로 잡고 싶은 홀드 쪽으로 끌어요. 그 방향 앞에 있는 흰 고리 홀드를 잡아요.';
     $('[data-howto="feet"]').textContent = advanced ? '발은 직접 끌어 점선 고리 홀드에 올려요.' : '발은 저절로 따라 올라와요.';
     const note = $('#howto-advanced');
     note.hidden = false;
@@ -433,6 +458,11 @@ export class Game {
   }
 
   private stepRun(run: Run, dt: number): void {
+    for (const hand of [0, 1] as const) {
+      if (this.lateGrab[hand] <= 0) continue;
+      this.lateGrab[hand] = run.climb.hands[hand] || this.handBusy(hand) ? 0 : this.lateGrab[hand] - dt;
+      if (this.lateGrab[hand] <= 0 && !run.climb.hands[hand] && !this.handBusy(hand)) this.queue({ kind: 'reach', hand, at: null });
+    }
     const tap = this.cmdQueue.shift() ?? null;
     const events = this.simulate(run, Math.min(dt, 0.1), tap);
     if (run.climb.status === 'climbing') run.elapsedMs += dt * 1000;
@@ -524,7 +554,7 @@ export class Game {
     const meter = $('#hud-meter');
     const value = run.climb.meter;
     $('#hud-meter-fill').style.transform = `scaleX(${Math.max(0, Math.min(1, value))})`;
-    $('#hud-meter-label').textContent = run.climb.resting ? '힘 · 쉬는 중' : '힘';
+    $('#hud-meter-label').textContent = staminaLabel(run.climb);
     meter.setAttribute('aria-valuenow', String(Math.round(value * 100)));
     meter.classList.toggle('low', value < 0.25 && run.climb.status === 'climbing');
     meter.classList.toggle('resting', run.climb.resting);
@@ -725,6 +755,11 @@ export class Game {
     }
     if (!g.moved && Math.hypot(e.clientX - g.px.x, e.clientY - g.px.y) < 6) return;
     g.moved = true;
+    if ((g.kind === 'pad' && g.limb < 2) || (g.kind === 'hand' && !g.thumb)) {
+      const hand = (g.kind === 'pad' ? g.limb : g.hand) as 0 | 1;
+      const c = run.climb;
+      if (c.hands[hand] && !c.hands[hand === 0 ? 1 : 0] && !c.flight) this.softHint('다른 손이 먼저 잡아야 이 손을 뗄 수 있어요');
+    }
     if (g.kind === 'pad') {
       // 손가락을 민 만큼(2.5배) 손을 뻗는다. 발은 떼면 그 홀드에 디딘다
       const k = PAD_GAIN * this.worldPerPixel();
@@ -737,7 +772,8 @@ export class Game {
       }
       const hand = g.limb as 0 | 1;
       // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
-      const snap = this.snapAim(run, hand, at, 0.4);
+      const snap = this.snapAim(run, hand, g.anchor, at, 0.5);
+      g.target = snap;
       const goal = snap ? { x: snap.x, y: snap.y } : at;
       this.queue({ kind: 'reach', hand, at: goal });
       const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
@@ -762,7 +798,9 @@ export class Game {
       } else {
         // 손 뻗기: 잡은 손이면 떼고(다른 손이 버틸 때) 손가락을 따라간다
         g.bodyStart = null;
-        const snap = this.snapAim(run, g.hand, p, g.touch ? 0.35 : 0.22);
+        const start = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
+        const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25);
+        g.target = snap;
         const goal = snap ? { x: snap.x, y: snap.y } : p;
         this.queue({ kind: 'reach', hand: g.hand, at: goal });
         const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
@@ -791,14 +829,39 @@ export class Game {
   }
 
   /** 조준 보정: at에서 radius 안의, 그 손이 닿는 홀드(합손할 홀드 포함) 중 가장 가까운 것 */
-  private snapAim(run: Run, hand: 0 | 1, at: Vec2, radius: number): Hold | null {
+  private snapAim(run: Run, hand: 0 | 1, from: Vec2, at: Vec2, radius: number): Hold | null {
     const c = run.climb;
     const other = c.hands[hand === 0 ? 1 : 0];
-    return nearestHold(run.holds(), at.x, at.y, radius, (h) => {
-      if (!canHand(h) || h.off) return false;
-      if (c.flight || other?.id === h.id || c.hands[hand]?.id === h.id) return true;
-      return c.handReaches(hand, h);
-    });
+    const own = c.hands[hand];
+    const ok = (h: Hold) => canHand(h) && !h.off && (!!c.flight || c.handReaches(hand, h));
+    // 1) 손이 가는 길 앞에 닿는 홀드가 있으면 거기서 막힌다(멀리 밀어도 첫 홀드를 잡음)
+    const dx = at.x - from.x;
+    const dy = at.y - from.y;
+    const len2 = dx * dx + dy * dy;
+    let first: Hold | null = null;
+    let firstT = Infinity;
+    if (len2 > 0.01) {
+      for (const h of run.holds()) {
+        // 지금 잡은 홀드·다른 손 홀드는 지나쳐 간다(합손은 그 홀드로 밀었을 때만)
+        if (h.id === own?.id || h.id === other?.id || !ok(h)) continue;
+        const t = ((h.x - from.x) * dx + (h.y - from.y) * dy) / len2;
+        // 민 곳에서 조금 모자라도 그 방향 앞의 홀드까지(닿는 홀드만)
+        if (t <= 0 || t > PATH_AHEAD) continue;
+        const px = from.x + dx * t;
+        const py = from.y + dy * t;
+        if (Math.hypot(h.x - px, h.y - py) > PATH_WIDTH || Math.hypot(h.x - from.x, h.y - from.y) < 0.15) continue;
+        if (t < firstT) {
+          firstT = t;
+          first = h;
+        }
+      }
+    }
+    if (first) return first;
+    // 2) 아니면 민 곳 가까이의 닿는 홀드로 붙는다(합손할 홀드·지금 잡은 홀드 포함)
+    // 합손은 그 홀드를 바로 가리킬 때만(밀기 시작할 때 옆 손 홀드로 끌려가지 않게)
+    return nearestHold(run.holds(), at.x, at.y, radius, (h) =>
+      h.id === other?.id ? Math.hypot(h.x - at.x, h.y - at.y) < 0.22 : h.id === own?.id || ok(h),
+    );
   }
 
   /** 명령을 줄에 넣는다. 몸통 끌기·손 뻗기는 같은 것의 마지막 것만 남긴다. */
@@ -824,14 +887,11 @@ export class Game {
       }
       // 떼도 잡은 손은 그대로. 못 잡았으면 그만 뻗고 늘어뜨린다
       const hand = g.limb as 0 | 1;
-      if (!climb.hands[hand]) this.queue({ kind: 'reach', hand, at: null });
+      this.releaseHand(climb, hand, g.target);
       return;
     }
     if (g.kind === 'hand') {
-      const holding = climb.hands[g.hand] !== null;
-      if (!holding) {
-        this.queue({ kind: 'reach', hand: g.hand, at: null });
-      }
+      if (!g.bodyStart) this.releaseHand(climb, g.hand, g.target ?? null);
       // 몸을 당기던 손가락이 없으면 힘을 뺀다
       if (![...this.ctls.values()].some((c) => c.kind === 'hand' && c.bodyStart)) this.queue({ kind: 'body', at: null });
       return;
@@ -848,7 +908,18 @@ export class Game {
     }
   }
 
+  /** 손가락을 뗄 때: 노린 홀드가 있으면 손이 마저 가서 잡고, 없으면 그만 뻗는다 */
+  private releaseHand(climb: Climb, hand: 0 | 1, target: Hold | null): void {
+    if (climb.hands[hand]) return;
+    if (target) {
+      this.lateGrab[hand] = 2;
+      return;
+    }
+    this.queue({ kind: 'reach', hand, at: null });
+  }
+
   private endGrip(): void {
+    this.lateGrab = [0, 0];
     this.ctls.clear();
     this.world.padFinger = [null, null, null, null];
     this.world.drag = null;
@@ -1075,6 +1146,10 @@ export class Game {
       },
       wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y),
       padRect: (i: number) => this.world.padRect(i),
+      aimDebug: () => {
+        const c = this.run?.climb;
+        return c ? JSON.stringify({ aim: c.aim, free: c.freeHand, hands: c.hands.map((h) => h?.id ?? null), late: this.lateGrab, moving: !!c.moving, body: c.pose.body }) : '';
+      },
       limbScreenPos: (name: string) => {
         const sp = this.world.spots;
         if (!sp) return null;
