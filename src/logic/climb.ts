@@ -118,6 +118,8 @@ export class Climb {
   aim: [Vec2 | null, Vec2 | null] = [null, null];
   /** 방금 뗀 홀드(손이 멀어질 때까지 다시 잡지 않음) */
   private leftHold: [number | null, number | null] = [null, null];
+  /** 놓은 홀드를 다시 잡을 수 있기까지 남은 시간(놓자마자 되잡지 않게 잠깐만) */
+  private leftT: [number, number] = [0, 0];
   /** 손을 뻗느라 몸을 끌고 있음(손이 잡거나 그만 뻗으면 푼다) */
   private reachBody = false;
   /** 빠진 발이 반사적으로 가까운 홀드를 다시 디딜 때까지 남은 시간(초) */
@@ -215,6 +217,14 @@ export class Climb {
   }
 
   /** 이 홀드를 누르면 어떻게 되는지: 어느 손이 가는지, 뛰어 잡기인지, 못 가는지. */
+  /** 손 hand가 다른 손을 잡은 채 target에 (뛰지 않고) 닿는지. 조준 보정에 쓴다 */
+  handReaches(hand: 0 | 1, target: Hold): boolean {
+    if (!canHand(target) || target.off) return false;
+    const stay = this.hands[hand === 0 ? 1 : 0];
+    if (!stay || stay.id === target.id) return true;
+    return reachDistance(stay, target, hand) <= PHYS.staticReach;
+  }
+
   plan(target: Hold): Plan {
     if (target.off) return { deny: 'offRoute' };
     if (!canHand(target)) return { deny: 'footOnly' };
@@ -404,6 +414,7 @@ export class Climb {
       if (!other && !this.flight) return; // 한 손뿐이면 그 손은 못 뗀다
       this.freeHand[i] = v(this.hands[i]!.x, this.hands[i]!.y);
       this.leftHold[i] = this.hands[i]!.id;
+      this.leftT[i] = PHYS.regrabDelay;
       this.hands[i] = null;
       this.slipT[i] = 0;
     }
@@ -423,6 +434,7 @@ export class Climb {
     this.hands[i] = null;
     this.freeHand[i] = v(h.x, h.y);
     this.leftHold[i] = h.id;
+    this.leftT[i] = PHYS.regrabDelay;
     this.aim[i] = null;
     this.slipT[i] = 0;
     if (this.hands[0] || this.hands[1]) {
@@ -499,8 +511,10 @@ export class Climb {
         if (!canHand(h) || h.off) continue;
         const hd = Math.hypot(h.x - next.x, h.y - next.y);
         if (h.id === this.leftHold[i]) {
-          if (hd > PHYS.grabRadius + 0.06) this.leftHold[i] = null;
-          continue;
+          // 잠깐 지나거나 손이 홀드에서 벗어나면 다시 잡을 수 있다
+          this.leftT[i] -= dt;
+          if (this.leftT[i] <= 0 || hd > PHYS.grabRadius) this.leftHold[i] = null;
+          else continue;
         }
         // 손가락이 가리키는 홀드만(지나가며 다른 홀드를 잡지 않게)
         if (hd < bestD && Math.hypot(h.x - goal.x, h.y - goal.y) < PHYS.grabRadius + 0.12 && Math.hypot(h.x - sx, h.y - sy) <= reach - 0.01) {

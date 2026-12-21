@@ -191,7 +191,7 @@ test('몸 기술(고급 모드): 발을 끌어 홀드에 올리고, 몸통을 �
   expect(errors).toEqual([]);
 });
 
-test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡고, 떼도 잡은 채다', async ({ page, isMobile }) => {
+test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡고(조금 비껴도 붙음), 떼도 잡은 채다', async ({ page, isMobile }) => {
   test.skip(!isMobile, '조종판은 터치 화면에서만');
   const errors = watchErrors(page);
   await open(page);
@@ -210,7 +210,8 @@ test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡�
   const hand = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), target.hand === 0 ? 'handL' : 'handR'))!;
   const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id))!;
   const start = { x: box.x + box.width * (target.hand === 0 ? 0.25 : 0.75), y: box.y + box.height - 60 };
-  const end = { x: start.x + (hold.x - hand.x) / 2.5, y: start.y + (hold.y - hand.y) / 2.5 };
+  // 조준 보정: 홀드에서 조금 비껴 밀어도 그 홀드로 붙는다
+  const end = { x: start.x + (hold.x - hand.x) / 2.5 + 6, y: start.y + (hold.y - hand.y) / 2.5 - 4 };
   const cdp = await page.context().newCDPSession(page);
   const grabs = (await diag(page)).events.grab ?? 0;
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x, y: start.y, id: 1 }] });
@@ -312,6 +313,15 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
 
   await page.getByRole('button', { name: /하양 VB/ }).click();
   await expect(page.locator('#hud-sub')).toContainText('하양 VB');
+  // 알림은 아래 알림 줄에: 사람(몸통)보다 아래, 조종판보다 위
+  await expect(page.locator('#hud-hint')).toHaveClass(/show/);
+  await page.waitForTimeout(300);
+  const hintBox = (await page.locator('#hud-hint').boundingBox())!;
+  const canvasBox = (await page.locator('#game-canvas').boundingBox())!;
+  const pad = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.padRect(0));
+  const bodyPos = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('body')))!;
+  expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(canvasBox.y + (pad ? pad.y : canvasBox.height) + 1);
+  expect(hintBox.y).toBeGreaterThan(canvasBox.y + bodyPos.y + 60);
   for (let i = 0; i < 24 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
   await expect(page.locator('#screen-clear')).toBeVisible();
   await expect(page.locator('#clear-title')).toHaveText('하양 완등!');

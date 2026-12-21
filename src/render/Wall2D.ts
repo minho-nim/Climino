@@ -67,6 +67,10 @@ export class Wall2D {
   drag: DragMark | null = null;
   /** 아래쪽 손 조종판 높이(px). 0이면 없음(마우스). 등반가는 조종판 위쪽 가운데에 보인다 */
   padH = 0;
+  /** 아래쪽 맨 윗줄(px): 알림 글자 자리. 벽·사람·조종판을 가리지 않게 따로 비워 둔다 */
+  static readonly LANE = 40;
+  /** 조종판을 그리는지(휴대폰). 아니면 아래쪽은 알림 줄만 */
+  pads = false;
   /** 발 조종판도 있는지(고급 모드). 있으면 위 줄은 손, 아래 줄은 발 */
   padFeet = false;
   /** 조종판(왼손·오른손·왼발·오른발)마다 누르고 있는 손가락 자리(화면 px), 없으면 null */
@@ -349,24 +353,25 @@ export class Wall2D {
       ctx.fill();
     }
     ctx.globalAlpha = 1;
-    if (this.padH > 0) this.drawPads();
+    if (this.pads && this.padH > 0) this.drawPads();
   }
 
   /** 아래쪽 손 조종판 둘: 왼쪽 = 왼손, 오른쪽 = 오른손 */
   /** 조종판 i(0 왼손·1 오른손·2 왼발·3 오른발)의 화면 자리. 없는 판이면 null */
   padRect(i: number): { x: number; y: number; w: number; h: number } | null {
-    if (this.padH <= 0 || (i >= 2 && !this.padFeet)) return null;
+    if (!this.pads || this.padH <= Wall2D.LANE || (i >= 2 && !this.padFeet)) return null;
     const gap = 10;
     const rows = this.padFeet ? 2 : 1;
     const w = (this.W - gap * 3) / 2;
-    const rowH = (this.padH - 4 - gap * rows) / rows;
+    const area = this.padH - Wall2D.LANE;
+    const rowH = (area - gap * rows) / rows;
     const row = i >= 2 ? 1 : 0;
-    return { x: gap + (i % 2) * (w + gap), y: this.H - this.padH + 4 + row * (rowH + gap), w, h: rowH };
+    return { x: gap + (i % 2) * (w + gap), y: this.H - area + row * (rowH + gap), w, h: rowH };
   }
 
   /** 화면 점(px)이 있는 조종판 번호. 판 영역 밖이면 null */
   padAt(x: number, y: number): number | null {
-    if (this.padH <= 0 || y < this.H - this.padH) return null;
+    if (!this.pads || this.padH <= 0 || y < this.H - this.padH) return null;
     const col = x < this.W / 2 ? 0 : 1;
     const second = this.padRect(2);
     return second && y >= second.y - 5 ? col + 2 : col;
@@ -375,6 +380,9 @@ export class Wall2D {
   private drawPads(): void {
     const ctx = this.ctx;
     const labels = ['왼손', '오른손', '왼발', '오른발'];
+    // 조종판 띠(알림 줄 포함)는 벽과 구분되게 어둡게 깐다
+    ctx.fillStyle = 'rgba(36,26,58,0.82)';
+    ctx.fillRect(0, this.H - this.padH, this.W, this.padH);
     for (let i = 0; i < 4; i += 1) {
       const r = this.padRect(i);
       if (!r) continue;

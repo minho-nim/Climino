@@ -256,17 +256,14 @@ export class Game {
     }
     this.beginRun(kind, grade, route);
     this.setScreen('play');
-    const advanced = !this.run!.climb.autoFeet;
-    const tip = this.coarse
-      ? `아래 왼손·오른손 판을 위로 밀어 손을 흰 고리 홀드로 뻗어요${advanced ? '. 발은 끌어서 홀드에' : ''}`
-      : `손을 끌어 흰 고리 홀드에 놓아요${advanced ? '. 발도 끌어서 홀드에' : ''}`;
+    // 조작은 플레이 방법 화면에서 알려 주고, 여기서는 이 판의 규칙만 짧게
     const hints: Record<RunKind, string> = {
-      endless: tip,
-      grade: `${tip}. ${grade?.name ?? ''} 홀드만, 꼭대기(TOP)는 두 손으로!`,
-      test: `${tip}. 꼭대기(TOP)를 두 손으로 잡으면 완등`,
-      challenge: `${tip}. 친구보다 빨리 꼭대기(TOP)를 두 손으로!`,
+      endless: '',
+      grade: `${grade?.name ?? ''} 홀드만 · TOP은 두 손으로`,
+      test: 'TOP을 두 손으로 잡으면 완등',
+      challenge: '친구보다 빨리 TOP을 두 손으로',
     };
-    this.hint(hints[kind], 3.5);
+    if (hints[kind]) this.hint(hints[kind], 2.5);
   }
 
   private retry(): void {
@@ -414,7 +411,13 @@ export class Game {
     // 고급 모드는 발 조종판 줄이 하나 더 있다
     const feetPads = !!run && !run.climb.autoFeet;
     this.world.padFeet = feetPads;
-    this.world.padH = this.coarse && this.screen === 'play' ? Math.round(Math.min(feetPads ? 300 : 190, this.canvas.clientHeight * (feetPads ? 0.34 : 0.24))) : 0;
+    // 맨 윗줄은 알림 자리(벽·사람·조종판을 가리지 않음). 마우스 화면은 알림 줄만
+    const playing = this.screen === 'play' || this.screen === 'paused';
+    const pads = this.coarse && playing;
+    const padH = !playing ? 0 : Wall2D.LANE + (pads ? Math.round(Math.min(feetPads ? 280 : 170, this.canvas.clientHeight * (feetPads ? 0.32 : 0.22))) : 0);
+    this.world.pads = pads;
+    if (padH !== this.world.padH) $('#hud').style.setProperty('--pad-h', `${padH}px`);
+    this.world.padH = padH;
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
     this.snapCamera = false;
     this.publishDiagnostics();
@@ -465,16 +468,16 @@ export class Game {
       } else if (e === 'pop') {
         this.sfx.dyno();
         this.world.puff(p.body.x, p.body.y - 0.6, 8);
-        if ((run.counts.pop ?? 0) <= 2) this.hint('튀어 올라요! 꼭대기에서 손을 홀드로 뻗어요', 1.8);
+        if ((run.counts.pop ?? 0) <= 2) this.hint('튀어 올라요! 꼭대기에서 손을 뻗어요', 1.8);
       } else if (e === 'dyno') {
         this.sfx.dyno();
         this.world.puff(p.body.x, p.body.y - 0.8, 8);
-        if ((run.counts.dyno ?? 0) <= 2) this.hint('날아올라요! 가장 높이 떴을 때 손을 홀드로 뻗어요', 1.8);
+        if ((run.counts.dyno ?? 0) <= 2) this.hint('날아올라요! 꼭대기에서 손을 뻗어요', 1.8);
       } else if (e === 'deadpoint') {
         this.hint('완벽한 잡기! 힘이 조금 찼어요', 1.4);
         this.world.puff((p.handL.x + p.handR.x) / 2, (p.handL.y + p.handR.y) / 2, 16, '#ffe08a');
       } else if (e === 'whiff') {
-        this.softHint('안 닿아요! 홀드 가까이 갔을 때 뻗어요');
+        this.softHint('안 닿아요! 더 가까이서 뻗어요');
       } else if (e === 'step') {
         this.world.puff(p.feet[0]?.x ?? p.body.x, (p.feet[0]?.y ?? p.body.y - 1) - 0.05, 3);
       } else if (e === 'heel') {
@@ -483,19 +486,19 @@ export class Game {
         this.softHint('한 손을 털며 쉬어요');
       } else if (e === 'tooFar') {
         this.sfx.denied();
-        this.hint('너무 멀어요. 고리가 있는 홀드만 잡을 수 있어요', 1.6);
+        this.hint('너무 멀어요. 고리 있는 홀드만 잡아요', 1.6);
       } else if (e === 'offRoute') {
         this.sfx.denied();
-        this.hint(`${run.grade?.name ?? '같은 색'} 홀드만 잡을 수 있어요`, 1.6);
+        this.hint(`${run.grade?.name ?? '같은 색'} 홀드만 잡아요`, 1.6);
       } else if (e === 'footOnly') {
         this.sfx.denied();
-        this.hint(run.climb.autoFeet ? '발 홀드예요. 발이 저절로 디뎌요' : '발 홀드예요. 발을 끌어다 놓아요', 1.6);
+        this.hint(run.climb.autoFeet ? '발 홀드예요. 발이 저절로 디뎌요' : '발 홀드예요. 발로 디뎌요', 1.6);
       } else if (e === 'needMatch') {
-        this.hint('꼭대기는 두 손으로! 다른 손도 끌어 와요', 2.2);
+        this.hint('꼭대기는 두 손으로! 다른 손도 뻗어요', 2.2);
       } else if (e === 'footCut') {
-        if (!run.climb.autoFeet) this.softHint('발이 빠졌어요! 발을 끌어 점선 고리 홀드에 올려요');
+        if (!run.climb.autoFeet) this.softHint('발이 빠졌어요! 점선 고리 홀드에 발을');
       } else if (e === 'slipping') {
-        this.softHint('손이 미끄러져요! 큰 홀드로 옮기거나 발을 디뎌요');
+        this.softHint('손이 미끄러져요! 큰 홀드로 옮겨요');
       } else if (e === 'slip') {
         this.sfx.denied();
         this.world.addShake(0.12);
@@ -733,9 +736,12 @@ export class Game {
         return;
       }
       const hand = g.limb as 0 | 1;
-      this.queue({ kind: 'reach', hand, at });
+      // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
+      const snap = this.snapAim(run, hand, at, 0.4);
+      const goal = snap ? { x: snap.x, y: snap.y } : at;
+      this.queue({ kind: 'reach', hand, at: goal });
       const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
-      this.world.drag = { from, to: at, kind: 'limb', target: nearestHold(run.holds(), at.x, at.y, 0.3, (h) => canHand(h) && !h.off) };
+      this.world.drag = { from, to: goal, kind: 'limb', target: snap };
       return;
     }
     const p = this.world.pointOnWall(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
@@ -756,9 +762,11 @@ export class Game {
       } else {
         // 손 뻗기: 잡은 손이면 떼고(다른 손이 버틸 때) 손가락을 따라간다
         g.bodyStart = null;
-        this.queue({ kind: 'reach', hand: g.hand, at: p });
+        const snap = this.snapAim(run, g.hand, p, g.touch ? 0.35 : 0.22);
+        const goal = snap ? { x: snap.x, y: snap.y } : p;
+        this.queue({ kind: 'reach', hand: g.hand, at: goal });
         const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
-        this.world.drag = { from, to: p, kind: 'limb', target: nearestHold(run.holds(), p.x, p.y, 0.3, (h) => canHand(h) && !h.off) };
+        this.world.drag = { from, to: goal, kind: 'limb', target: snap };
       }
       return;
     }
@@ -780,6 +788,17 @@ export class Game {
       this.world.drag = { from: g.bodyStart, to: at, kind: 'body', target: null };
       this.queue({ kind: 'body', at });
     }
+  }
+
+  /** 조준 보정: at에서 radius 안의, 그 손이 닿는 홀드(합손할 홀드 포함) 중 가장 가까운 것 */
+  private snapAim(run: Run, hand: 0 | 1, at: Vec2, radius: number): Hold | null {
+    const c = run.climb;
+    const other = c.hands[hand === 0 ? 1 : 0];
+    return nearestHold(run.holds(), at.x, at.y, radius, (h) => {
+      if (!canHand(h) || h.off) return false;
+      if (c.flight || other?.id === h.id || c.hands[hand]?.id === h.id) return true;
+      return c.handReaches(hand, h);
+    });
   }
 
   /** 명령을 줄에 넣는다. 몸통 끌기·손 뻗기는 같은 것의 마지막 것만 남긴다. */

@@ -248,6 +248,34 @@ test('직접 조종: 빈손을 끌면 따라가다 홀드에 닿으면 잡고, �
   assert.equal(c.failReason, 'letGo');
 });
 
+test('놓은 홀드도 잠깐 뒤 다시 뻗으면 다시 잡는다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }];
+  const c = new Climb(() => holds);
+  run(c, 1);
+  const held = c.hands[1]!;
+  // 오른손을 떼서 홀드 바로 옆으로 조금만 옮겼다가, 다시 그 홀드로 뻗는다
+  run(c, 0.2, { kind: 'reach', hand: 1, at: { x: held.x + 0.1, y: held.y } });
+  assert.equal(c.hands[1], null);
+  const ev = run(c, 1, { kind: 'reach', hand: 1, at: { x: held.x, y: held.y } });
+  assert.ok(ev.includes('grab'), ev.join());
+  assert.equal(c.hands.map((h) => h?.id)[1], held.id);
+});
+
+test('합손: 다른 손이 잡은 홀드로 손을 뻗으면 두 손으로 같이 잡고, 기본 모드(발 자동)에서도 된다', () => {
+  for (const autoFeet of [false, true]) {
+    const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }, { id: 4, x: 0.3, y: 2.85, kind: 'jug' }];
+    const c = new Climb(() => holds, { autoFeet });
+    run(c, 1);
+    run(c, 1.2, { kind: 'reach', hand: 1, at: { x: 0.3, y: 2.85 } });
+    assert.equal(c.hands.map((h) => h?.id)[1], 4);
+    run(c, 0.5);
+    const ev = run(c, 1.5, { kind: 'reach', hand: 0, at: { x: 0.3, y: 2.85 } });
+    assert.ok(ev.includes('match'), `${autoFeet}: ${ev.join()}`);
+    assert.deepEqual(c.hands.map((h) => h?.id), [4, 4]);
+    assert.equal(c.status, 'climbing');
+  }
+});
+
 test('직접 조종: 몸을 끌어올리다 두 손을 놓으면 튀어 오르고, 꼭짓점에서 손을 뻗어 잡는다', () => {
   const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }, { id: 4, x: 0.1, y: 3.25, kind: 'jug' }];
   const c = new Climb(() => holds);
