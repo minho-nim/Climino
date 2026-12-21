@@ -19,12 +19,19 @@ const PAD_GAIN = 2.5;
  */
 type Ctl =
   /** 아래쪽 조종판: 손가락을 민 만큼 손이 뻗는다(트랙패드처럼). 떼도 잡은 손은 그대로 */
-  | { kind: 'pad'; hand: 0 | 1; px: Vec2; moved: boolean; anchor: Vec2 }
+  | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null }
   | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null }
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
 
-type Screen = 'title' | 'grades' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
+type Screen = 'title' | 'grades' | 'howto' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
+
+/** 설정: 플레이 방법을 봤는지, 고급 모드(발 직접·몸 당겨 뛰기)인지 */
+const SETTINGS_KEY = 'climino.settings.v1';
+interface Settings {
+  howtoSeen: boolean;
+  advanced: boolean;
+}
 
 /** endless 무한(멀리) · grade 도전 루트(빨리) · test 내가 만든 루트 시험 · challenge 친구 링크 */
 type RunKind = 'endless' | 'grade' | 'test' | 'challenge';
@@ -91,6 +98,8 @@ export class Game {
   private snapCamera = true;
   private challenge: Route | null = null;
   private lastShareLink = '';
+  /** 플레이 방법을 보여 준 뒤 시작할 판 */
+  private pendingStart: [RunKind, Grade | null, Route | null] | null = null;
 
   // 입력
   /** 이번 프레임부터 하나씩 몸에 보낼 입력(홀드 누르기·명령) */
@@ -142,6 +151,25 @@ export class Game {
     window.__THREE_GAME_TEST_HOOKS__ = undefined;
   }
 
+  // ───────────── 설정 ─────────────
+
+  private settings(): Settings {
+    try {
+      const raw = JSON.parse(this.storage?.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>;
+      return { howtoSeen: raw.howtoSeen === true, advanced: raw.advanced === true };
+    } catch {
+      return { howtoSeen: false, advanced: false };
+    }
+  }
+
+  private saveSettings(patch: Partial<Settings>): void {
+    try {
+      this.storage?.setItem(SETTINGS_KEY, JSON.stringify({ ...this.settings(), ...patch }));
+    } catch {
+      // 저장이 안 돼도 게임은 계속한다
+    }
+  }
+
   // ───────────── 흐름 ─────────────
 
   private showTitle(): void {
@@ -151,6 +179,7 @@ export class Game {
     const cleared = GRADES.filter((g) => this.records.grades[g.id] !== undefined).length;
     $('[data-best="challenge"]').textContent = `완등 ${cleared}/${GRADES.length}`;
     $('[data-best="endless"]').textContent = `최고 ${this.records.endless.toFixed(1)}m`;
+    $<HTMLInputElement>('#advanced-toggle').checked = this.settings().advanced;
     $('[data-best="create"]').textContent = this.editHolds.length ? `홀드 ${this.editHolds.length}개` : '새 루트';
     const banner = $('#challenge-banner');
     banner.hidden = !this.challenge;
@@ -181,7 +210,8 @@ export class Game {
       wall = w;
       holds = () => w.holds;
     }
-    const climb = new Climb(holds);
+    // 기본은 발이 저절로 디딘다. 고급 모드에서만 발을 직접 놓는다
+    const climb = new Climb(holds, { autoFeet: !this.settings().advanced });
     this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {} };
     this.cmdQueue = [];
     this.endGrip();
@@ -191,10 +221,45 @@ export class Game {
     this.world.setClimber(climb.pose);
   }
 
+  /** 플레이 방법. 처음 시작할 때 저절로, 처음 화면의 버튼으로 언제든. */
+  private showHowto(): void {
+    const advanced = this.settings().advanced;
+    $('[data-howto="reach"]').textContent = this.coarse
+      ? '화면 아래 왼손·오른손 판을 위로 밀어요. 그 손이 뻗어 흰 고리가 있는 홀드에 닿으면 잡아요. 손가락을 떼도 잡은 채예요.'
+      : '손을 마우스로 끌어 흰 고리가 있는 홀드에 놓아요. 닿으면 잡아요.';
+    $('[data-howto="feet"]').textContent = advanced ? '발은 직접 끌어 점선 고리 홀드에 올려요.' : '발은 저절로 따라 올라와요.';
+    const note = $('#howto-advanced');
+    note.hidden = false;
+    note.textContent = advanced
+      ? '고급 모드: 발을 끌어 홀드에 놓아요. 몸통을 아래로 당겼다 놓으면 위로 뛰고, 가장 높이 떴을 때 손을 뻗으면 먼 홀드도 잡아요.'
+      : '익숙해지면 처음 화면에서 고급 모드를 켜 보세요. 발을 직접 놓고 몸을 당겨 뛸 수 있어요.';
+    $('#howto-start').textContent = this.pendingStart ? '시작하기' : '알겠어요';
+    $('#howto-back').hidden = !this.pendingStart;
+    this.setScreen('howto');
+    $('#howto-start').focus();
+  }
+
+  private closeHowto(): void {
+    this.saveSettings({ howtoSeen: true });
+    const pending = this.pendingStart;
+    this.pendingStart = null;
+    if (pending) this.startPlay(...pending);
+    else this.showTitle();
+  }
+
   private startPlay(kind: RunKind, grade: Grade | null, route: Route | null): void {
+    if (!this.settings().howtoSeen) {
+      // 처음 한 번은 시작 전에 플레이 방법부터
+      this.pendingStart = [kind, grade, route];
+      this.showHowto();
+      return;
+    }
     this.beginRun(kind, grade, route);
     this.setScreen('play');
-    const tip = this.coarse ? '아래 왼손·오른손 판을 밀어 손을 홀드로 뻗어요. 발은 끌어서 홀드에' : '손·발을 끌어 홀드에 놓아요. 빈 곳을 끌면 몸을 당겨요';
+    const advanced = !this.run!.climb.autoFeet;
+    const tip = this.coarse
+      ? `아래 왼손·오른손 판을 위로 밀어 손을 흰 고리 홀드로 뻗어요${advanced ? '. 발은 끌어서 홀드에' : ''}`
+      : `손을 끌어 흰 고리 홀드에 놓아요${advanced ? '. 발도 끌어서 홀드에' : ''}`;
     const hints: Record<RunKind, string> = {
       endless: tip,
       grade: `${tip}. ${grade?.name ?? ''} 홀드만, 꼭대기(TOP)는 두 손으로!`,
@@ -275,6 +340,7 @@ export class Game {
     this.screen = screen;
     $('#screen-title').hidden = screen !== 'title';
     $('#screen-grades').hidden = screen !== 'grades';
+    $('#screen-howto').hidden = screen !== 'howto';
     $('#screen-pause').hidden = screen !== 'paused';
     $('#screen-over').hidden = screen !== 'over';
     $('#screen-clear').hidden = screen !== 'clear';
@@ -345,7 +411,10 @@ export class Game {
       this.updateRings(run);
     }
     // 휴대폰: 아래쪽에 손 조종판(엄지가 등반가를 가리지 않게)
-    this.world.padH = this.coarse && this.screen === 'play' ? Math.round(Math.min(190, this.canvas.clientHeight * 0.24)) : 0;
+    // 고급 모드는 발 조종판 줄이 하나 더 있다
+    const feetPads = !!run && !run.climb.autoFeet;
+    this.world.padFeet = feetPads;
+    this.world.padH = this.coarse && this.screen === 'play' ? Math.round(Math.min(feetPads ? 300 : 190, this.canvas.clientHeight * (feetPads ? 0.34 : 0.24))) : 0;
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
     this.snapCamera = false;
     this.publishDiagnostics();
@@ -420,11 +489,11 @@ export class Game {
         this.hint(`${run.grade?.name ?? '같은 색'} 홀드만 잡을 수 있어요`, 1.6);
       } else if (e === 'footOnly') {
         this.sfx.denied();
-        this.hint('발 홀드예요. 발을 끌어다 놓아요', 1.6);
+        this.hint(run.climb.autoFeet ? '발 홀드예요. 발이 저절로 디뎌요' : '발 홀드예요. 발을 끌어다 놓아요', 1.6);
       } else if (e === 'needMatch') {
         this.hint('꼭대기는 두 손으로! 다른 손도 끌어 와요', 2.2);
       } else if (e === 'footCut') {
-        this.softHint('발이 빠졌어요! 발을 끌어 점선 고리 홀드에 올려요');
+        if (!run.climb.autoFeet) this.softHint('발이 빠졌어요! 발을 끌어 점선 고리 홀드에 올려요');
       } else if (e === 'slipping') {
         this.softHint('손이 미끄러져요! 큰 홀드로 옮기거나 발을 디뎌요');
       } else if (e === 'slip') {
@@ -487,7 +556,7 @@ export class Game {
       if (plan.dyno && h.y < body.y) continue;
       (plan.dyno ? dyno : reach).push(h);
     }
-    this.world.showRings(reach, dyno, feet);
+    this.world.showRings(reach, dyno, c.autoFeet ? [] : feet);
   }
 
   // ───────────── 입력 ─────────────
@@ -500,6 +569,9 @@ export class Game {
         this.resume();
       } else if ((this.screen === 'over' || this.screen === 'clear') && e.code === 'KeyR') {
         this.retry();
+      } else if (this.screen === 'howto' && e.code === 'Escape') {
+        this.pendingStart = null;
+        this.showTitle();
       } else if (this.screen === 'grades' && e.code === 'Escape') {
         this.showTitle();
       }
@@ -559,13 +631,15 @@ export class Game {
   private pickLimb(climb: Climb, p: Vec2): { kind: 'limb' | 'body'; limb: Limb } | null {
     const spots = this.world.spots;
     if (!spots || climb.status !== 'climbing' || climb.flight) return null;
-    // 몸통 한가운데를 누르면 몸통(가까운 손·발보다 먼저)
-    if (Math.hypot(spots.body.x - p.x, spots.body.y - p.y) < 0.16) return { kind: 'body', limb: 0 };
+    const advanced = !climb.autoFeet;
+    // 몸통 한가운데를 누르면 몸통(가까운 손·발보다 먼저). 기본 모드는 손만 고른다
+    if (advanced && Math.hypot(spots.body.x - p.x, spots.body.y - p.y) < 0.16) return { kind: 'body', limb: 0 };
     const r = Math.max(0.2, 26 * this.worldPerPixel());
     let best: Limb | null = null;
     let bestD = r;
     const list: [Limb, Vec2][] = [[0, spots.hands[0]], [1, spots.hands[1]], [2, spots.feet[0]], [3, spots.feet[1]]];
     for (const [limb, at] of list) {
+      if (limb >= 2 && !advanced) continue;
       const d = Math.hypot(at.x - p.x, at.y - p.y);
       // 몸통 앞에 늘어뜨린 빈손은 정확히 눌러야 고른다(몸통 끌기를 가리지 않게)
       const hanging = limb < 2 && !climb.hands[limb as 0 | 1] && Math.hypot(at.x - spots.body.x, at.y - spots.body.y) < 0.35;
@@ -576,13 +650,13 @@ export class Game {
       }
     }
     if (best !== null) return { kind: 'limb', limb: best };
-    if (Math.hypot(spots.body.x - p.x, spots.body.y - p.y) < Math.max(0.32, 34 * this.worldPerPixel())) return { kind: 'body', limb: 0 };
+    if (advanced && Math.hypot(spots.body.x - p.x, spots.body.y - p.y) < Math.max(0.32, 34 * this.worldPerPixel())) return { kind: 'body', limb: 0 };
     return null;
   }
 
   /** 손가락이 이 손을 조종 중인지 */
   private handBusy(hand: 0 | 1): boolean {
-    for (const c of this.ctls.values()) if ((c.kind === 'hand' || c.kind === 'pad') && c.hand === hand) return true;
+    for (const c of this.ctls.values()) if ((c.kind === 'hand' && c.hand === hand) || (c.kind === 'pad' && c.limb === hand)) return true;
     return false;
   }
 
@@ -593,17 +667,19 @@ export class Game {
     const px = { x: e.clientX, y: e.clientY };
     const touch = e.pointerType !== 'mouse';
     const rect = this.canvas.getBoundingClientRect();
-    if (this.world.padH > 0 && e.clientY - rect.top > rect.height - this.world.padH) {
-      // 조종판: 그 손을 민 만큼 뻗는다
-      const hand: 0 | 1 = e.clientX - rect.left < rect.width / 2 ? 0 : 1;
-      if (this.handBusy(hand)) return;
-      const at = hand === 0 ? climb.pose.handL : climb.pose.handR;
-      const pad: Ctl = { kind: 'pad', hand, px, moved: false, anchor: { x: at.x, y: at.y } };
+    const padI = this.world.padAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (padI !== null) {
+      // 조종판: 그 손(발)을 민 만큼 뻗는다
+      const limb = padI as Limb;
+      if ([...this.ctls.values()].some((c) => c.kind === 'pad' && c.limb === limb) || (limb < 2 && this.handBusy(limb as 0 | 1))) return;
+      if (limb >= 2 && (climb.flight || climb.autoFeet)) return;
+      const at = limb === 0 ? climb.pose.handL : limb === 1 ? climb.pose.handR : (this.world.spots?.feet[limb - 2] ?? climb.pose.feet[limb - 2] ?? climb.pose.body);
+      const pad: Ctl = { kind: 'pad', limb, px, moved: false, anchor: { x: at.x, y: at.y }, target: null };
       this.canvas.setPointerCapture(e.pointerId);
       this.ctls.set(e.pointerId, pad);
-      this.world.padFinger[hand] = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      this.world.selected = LIMB_NAMES[hand];
-      if (climb.flight) this.queue({ kind: 'reach', hand, at: pad.anchor });
+      this.world.padFinger[limb] = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      this.world.selected = LIMB_NAMES[limb];
+      if (climb.flight && limb < 2) this.queue({ kind: 'reach', hand: limb as 0 | 1, at: pad.anchor });
       return;
     }
     const pick = this.pickLimb(climb, p);
@@ -642,17 +718,23 @@ export class Game {
     if (!g || !run || this.screen !== 'play') return;
     const rect = this.canvas.getBoundingClientRect();
     if (g.kind === 'pad') {
-      this.world.padFinger[g.hand] = { x: e.clientX - rect.left, y: Math.max(rect.height - this.world.padH, e.clientY - rect.top) };
+      this.world.padFinger[g.limb] = { x: e.clientX - rect.left, y: Math.max(rect.height - this.world.padH, e.clientY - rect.top) };
     }
     if (!g.moved && Math.hypot(e.clientX - g.px.x, e.clientY - g.px.y) < 6) return;
     g.moved = true;
     if (g.kind === 'pad') {
-      // 손가락을 민 만큼(2.5배) 손을 뻗는다
+      // 손가락을 민 만큼(2.5배) 손을 뻗는다. 발은 떼면 그 홀드에 디딘다
       const k = PAD_GAIN * this.worldPerPixel();
       const at = { x: g.anchor.x + (e.clientX - g.px.x) * k, y: g.anchor.y - (e.clientY - g.px.y) * k };
       const climb = run.climb;
-      this.queue({ kind: 'reach', hand: g.hand, at });
-      const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
+      if (g.limb >= 2) {
+        g.target = nearestHold(run.holds(), at.x, at.y, 0.45, (h) => !h.off);
+        this.world.drag = { from: this.world.spots?.feet[g.limb - 2] ?? g.anchor, to: at, kind: 'limb', target: g.target };
+        return;
+      }
+      const hand = g.limb as 0 | 1;
+      this.queue({ kind: 'reach', hand, at });
+      const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
       this.world.drag = { from, to: at, kind: 'limb', target: nearestHold(run.holds(), at.x, at.y, 0.3, (h) => canHand(h) && !h.off) };
       return;
     }
@@ -716,9 +798,14 @@ export class Game {
     if (!g || !run || this.screen !== 'play') return;
     const climb = run.climb;
     if (g.kind === 'pad') {
-      this.world.padFinger[g.hand] = null;
+      this.world.padFinger[g.limb] = null;
+      if (g.limb >= 2) {
+        if (g.moved) this.cmdQueue.push({ kind: 'limb', limb: g.limb, hold: g.target });
+        return;
+      }
       // 떼도 잡은 손은 그대로. 못 잡았으면 그만 뻗고 늘어뜨린다
-      if (!climb.hands[g.hand]) this.queue({ kind: 'reach', hand: g.hand, at: null });
+      const hand = g.limb as 0 | 1;
+      if (!climb.hands[hand]) this.queue({ kind: 'reach', hand, at: null });
       return;
     }
     if (g.kind === 'hand') {
@@ -744,7 +831,7 @@ export class Game {
 
   private endGrip(): void {
     this.ctls.clear();
-    this.world.padFinger = [null, null];
+    this.world.padFinger = [null, null, null, null];
     this.world.drag = null;
     this.world.selected = null;
   }
@@ -772,6 +859,18 @@ export class Game {
     $('[data-mode="endless"]').addEventListener('click', () => this.startPlay('endless', null, null));
     $('[data-mode="create"]').addEventListener('click', () => this.openEditor());
     $('#grades-back').addEventListener('click', () => this.showTitle());
+    $('#howto-open').addEventListener('click', () => {
+      this.pendingStart = null;
+      this.showHowto();
+    });
+    $('#howto-start').addEventListener('click', () => this.closeHowto());
+    $('#howto-back').addEventListener('click', () => {
+      this.pendingStart = null;
+      this.showTitle();
+    });
+    $<HTMLInputElement>('#advanced-toggle').addEventListener('change', (e) => {
+      this.saveSettings({ advanced: (e.currentTarget as HTMLInputElement).checked });
+    });
     $('#challenge-start').addEventListener('click', () => {
       if (this.challenge) this.startPlay('challenge', null, this.challenge);
     });
@@ -956,6 +1055,7 @@ export class Game {
         return this.world.toScreen(h.x, h.y);
       },
       wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y),
+      padRect: (i: number) => this.world.padRect(i),
       limbScreenPos: (name: string) => {
         const sp = this.world.spots;
         if (!sp) return null;
@@ -1004,6 +1104,7 @@ export class Game {
       busy: c?.busy ?? false,
       feet: c ? c.feet.filter(Boolean).length : 0,
       hands: c ? c.hands.filter(Boolean).length : 0,
+      autoFeet: c?.autoFeet ?? true,
       events: { ...(this.run?.counts ?? {}) },
       holdCount: this.run?.holds().length ?? this.editHolds.length,
       editHolds: this.editHolds.length,

@@ -13,10 +13,16 @@ function watchErrors(page: Page): string[] {
 
 const diag = (page: Page) => page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!);
 
-async function open(page: Page, url = '/'): Promise<void> {
+async function open(page: Page, url = '/', opts: { howto?: boolean } = {}): Promise<void> {
   await page.goto(url);
   await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 5);
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.seed(7));
+  if (!opts.howto) await skipHowto(page);
+}
+
+/** 플레이 방법을 이미 본 것으로 한다(처음 시작 화면을 건너뜀) */
+async function skipHowto(page: Page): Promise<void> {
+  await page.evaluate(() => localStorage.setItem('climino.settings.v1', JSON.stringify({ ...JSON.parse(localStorage.getItem('climino.settings.v1') ?? '{}'), howtoSeen: true })));
 }
 
 async function canvasPoint(page: Page, p: { x: number; y: number }): Promise<{ x: number; y: number }> {
@@ -68,7 +74,8 @@ async function climbOneHold(page: Page): Promise<boolean> {
     .catch(() => undefined);
   await page.mouse.up();
   await page.waitForTimeout(100);
-  await stepFootUp(page);
+  // 기본 모드는 발이 저절로 따라온다. 고급 모드만 발을 직접 올린다
+  if (!(await diag(page)).autoFeet) await stepFootUp(page);
   return true;
 }
 
@@ -143,11 +150,14 @@ async function dragOnCanvas(page: Page, a: { x: number; y: number }, b: { x: num
   await page.mouse.up();
 }
 
-test('몸 기술: 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼다 놓으면 뛰어오른다', async ({ page }) => {
+test('몸 기술(고급 모드): 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼다 놓으면 뛰어오른다', async ({ page }) => {
   const errors = watchErrors(page);
   await open(page);
+  await page.getByText('고급 모드', { exact: true }).click();
+  await expect(page.locator('#advanced-toggle')).toBeChecked();
   await page.getByRole('button', { name: /^무한 멀리/ }).click();
   await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  expect((await diag(page)).autoFeet).toBe(false);
   for (let i = 0; i < 2; i += 1) await climbOneHold(page);
   await settle(page);
 
@@ -217,11 +227,83 @@ test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡�
   expect(errors).toEqual([]);
 });
 
+test('처음 시작하면 플레이 방법이 먼저 뜨고, 시작하기를 누르면 발은 저절로 디디며 오른다', async ({ page }) => {
+  const errors = watchErrors(page);
+  await open(page, '/', { howto: true });
+  await page.evaluate(() => localStorage.clear());
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect(page.locator('#screen-howto')).toBeVisible();
+  await expect(page.locator('#screen-howto')).toContainText('손 뻗기');
+  await expect(page.locator('#screen-howto')).toContainText('발은 저절로 따라 올라와요');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+  await page.getByRole('button', { name: '시작하기' }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  expect((await diag(page)).autoFeet).toBe(true);
+  // 한 번 본 뒤에는 바로 시작하고, 처음 화면 버튼으로 다시 볼 수 있다
+  await page.getByRole('button', { name: '일시정지' }).click();
+  await page.locator('#pause-home').click();
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  await page.getByRole('button', { name: '일시정지' }).click();
+  await page.locator('#pause-home').click();
+  await page.getByRole('button', { name: '플레이 방법 보기' }).click();
+  await expect(page.locator('#screen-howto')).toBeVisible();
+  await page.getByRole('button', { name: '알겠어요' }).click();
+  await expect(page.locator('#screen-title')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('고급 모드 휴대폰: 발 조종판을 밀었다 떼면 그 발이 홀드에 디딘다', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '조종판은 터치 화면에서만');
+  const errors = watchErrors(page);
+  await open(page);
+  await page.getByText('고급 모드', { exact: true }).click();
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  await settle(page);
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  const padL = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.padRect(2)))!;
+  expect(padL).not.toBeNull();
+  // 발 조종판은 손 조종판 아래 줄, 등반가는 판 위에 보인다
+  const handPad = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.padRect(0)))!;
+  expect(padL.y).toBeGreaterThan(handPad.y + handPad.h);
+  const body = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('body')))!;
+  expect(body.y).toBeLessThan(handPad.y - 20);
+  // 왼발을 엉덩이 아래 편한 발 홀드로
+  const by = (await diag(page)).body!.y;
+  const holds = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.footReachable());
+  const foot = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footL')))!;
+  const target = holds
+    .map((h) => ({ h, d: Math.abs(h.y - (by - 0.9)) }))
+    .sort((a, b) => a.d - b.d)[0]?.h;
+  expect(target).toBeTruthy();
+  const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target!.id))!;
+  const start = { x: box.x + padL.x + padL.w / 2, y: box.y + padL.y + padL.h / 2 };
+  const end = { x: start.x + (hold.x - foot.x) / 2.5, y: start.y + (hold.y - foot.y) / 2.5 };
+  const steps = async () => {
+    const ev = (await diag(page)).events;
+    return (ev.step ?? 0) + (ev.heel ?? 0);
+  };
+  const s0 = await steps();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x, y: start.y, id: 1 }] });
+  for (let i = 1; i <= 8; i += 1) {
+    const t = i / 8;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t, id: 1 }] });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(steps, { timeout: 3000 }).toBeGreaterThan(s0);
+  expect((await diag(page)).status).toBe('climbing');
+  expect(errors).toEqual([]);
+});
+
 test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되고 다음 난이도가 열린다', async ({ page }) => {
   test.setTimeout(120_000);
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => localStorage.clear());
+  await skipHowto(page);
   await page.getByRole('button', { name: /^도전 빨리/ }).click();
   await expect(page.locator('#screen-grades')).toBeVisible();
   await expect(page.locator('.grade-btn')).toHaveCount(8);
@@ -249,6 +331,7 @@ test('만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ 
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => localStorage.clear());
+  await skipHowto(page);
   await page.getByRole('button', { name: /^만들기 공유/ }).click();
   await expect(page.locator('#editor')).toBeVisible();
   await expect(page.getByRole('button', { name: '시험 오르기' })).toBeDisabled();

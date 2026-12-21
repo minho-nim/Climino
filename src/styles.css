@@ -653,3 +653,113 @@ h2 {
     animation: none;
   }
 }
+
+/* ── 플레이 방법 ── */
+.howto-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.howto-steps li {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  gap: 10px;
+  align-items: start;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+
+.howto-steps li > b {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--ink);
+  border-radius: 50%;
+  background: var(--mint);
+  font-weight: 400;
+}
+
+.howto-steps strong {
+  display: block;
+  font-weight: 400;
+  font-size: 1.1rem;
+}
+
+.howto-steps li > span {
+  color: var(--ink-soft);
+}
+
+.howto-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 3px dashed var(--ink);
+  border-radius: 16px;
+  background: var(--cream);
+  line-height: 1.4;
+  word-break: keep-all;
+}
+
+/* ── 고급 모드 스위치 ── */
+.switch-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+
+.switch-row input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.switch {
+  position: relative;
+  width: 52px;
+  height: 30px;
+  border: 3px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  transition: background 0.15s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border: 3px solid var(--ink);
+  border-radius: 50%;
+  background: var(--cream);
+  box-sizing: border-box;
+  transition: transform 0.15s;
+}
+
+.switch-row input:checked + .switch {
+  background: var(--pink);
+}
+
+.switch-row input:checked + .switch::after {
+  transform: translateX(22px);
+  background: var(--yellow);
+}
+
+.switch-row input:focus-visible + .switch {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.switch-row small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.88rem;
+  line-height: 1.3;
+}

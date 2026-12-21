@@ -18,6 +18,7 @@ interface ThreeGameDiagnostics {
   /** 디딘 발 수, 잡은 손 수 */
   feet: number;
   hands: number;
+  autoFeet: boolean;
   /** 이번 판에 일어난 일 횟수: grab·dyno·catch·footCut·slip·fall 등 */
   events: Record<string, number>;
   holdCount: number;
@@ -53,6 +54,7 @@ interface ThreeGameTestHooks {
   footReachable(): { id: number; x: number; y: number; kind: string }[];
   /** 그린 손·발·몸통의 화면 위치: handL · handR · footL · footR · body */
   limbScreenPos(name: string): { x: number; y: number } | null;
+  padRect(i: number): { x: number; y: number; w: number; h: number } | null;
 }
 
 interface Window {

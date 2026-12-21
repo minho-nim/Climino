@@ -67,8 +67,10 @@ export class Wall2D {
   drag: DragMark | null = null;
   /** 아래쪽 손 조종판 높이(px). 0이면 없음(마우스). 등반가는 조종판 위쪽 가운데에 보인다 */
   padH = 0;
-  /** 조종판마다 누르고 있는 손가락 자리(화면 px), 없으면 null */
-  padFinger: [Vec2 | null, Vec2 | null] = [null, null];
+  /** 발 조종판도 있는지(고급 모드). 있으면 위 줄은 손, 아래 줄은 발 */
+  padFeet = false;
+  /** 조종판(왼손·오른손·왼발·오른발)마다 누르고 있는 손가락 자리(화면 px), 없으면 null */
+  padFinger: (Vec2 | null)[] = [null, null, null, null];
   /** 눌러 고른 팔다리(굵게 표시) */
   selected: 'handL' | 'handR' | 'footL' | 'footR' | 'body' | null = null;
   private W = 1;
@@ -351,32 +353,48 @@ export class Wall2D {
   }
 
   /** 아래쪽 손 조종판 둘: 왼쪽 = 왼손, 오른쪽 = 오른손 */
+  /** 조종판 i(0 왼손·1 오른손·2 왼발·3 오른발)의 화면 자리. 없는 판이면 null */
+  padRect(i: number): { x: number; y: number; w: number; h: number } | null {
+    if (this.padH <= 0 || (i >= 2 && !this.padFeet)) return null;
+    const gap = 10;
+    const rows = this.padFeet ? 2 : 1;
+    const w = (this.W - gap * 3) / 2;
+    const rowH = (this.padH - 4 - gap * rows) / rows;
+    const row = i >= 2 ? 1 : 0;
+    return { x: gap + (i % 2) * (w + gap), y: this.H - this.padH + 4 + row * (rowH + gap), w, h: rowH };
+  }
+
+  /** 화면 점(px)이 있는 조종판 번호. 판 영역 밖이면 null */
+  padAt(x: number, y: number): number | null {
+    if (this.padH <= 0 || y < this.H - this.padH) return null;
+    const col = x < this.W / 2 ? 0 : 1;
+    const second = this.padRect(2);
+    return second && y >= second.y - 5 ? col + 2 : col;
+  }
+
   private drawPads(): void {
     const ctx = this.ctx;
-    const W = this.W;
-    const H = this.H;
-    const h = this.padH;
-    const gap = 10;
-    const w = (W - gap * 3) / 2;
-    for (const i of [0, 1] as const) {
-      const x = gap + i * (w + gap);
-      const y = H - h + 4;
+    const labels = ['왼손', '오른손', '왼발', '오른발'];
+    for (let i = 0; i < 4; i += 1) {
+      const r = this.padRect(i);
+      if (!r) continue;
+      const { x, y, w } = r;
       const on = this.padFinger[i] !== null;
       ctx.fillStyle = on ? 'rgba(255,246,230,0.92)' : 'rgba(255,246,230,0.72)';
       ctx.strokeStyle = C.ink;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.roundRect(x, y, w, h - gap - 4, 18);
+      ctx.roundRect(x, y, w, r.h, 18);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = on ? C.pink : 'rgba(36,26,58,0.55)';
-      ctx.font = `${Math.round(Math.min(22, h * 0.14))}px Jua, sans-serif`;
+      ctx.font = `${Math.round(Math.min(22, Math.max(15, r.h * 0.16)))}px Jua, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(i === 0 ? '왼손' : '오른손', x + w / 2, y + 22);
+      ctx.fillText(labels[i], x + w / 2, y + Math.min(22, r.h * 0.28));
       ctx.fillStyle = 'rgba(36,26,58,0.4)';
-      ctx.font = `${Math.round(Math.min(14, h * 0.09))}px Jua, sans-serif`;
-      ctx.fillText('밀어서 뻗기', x + w / 2, y + (h - gap - 4) - 18);
+      ctx.font = `${Math.round(Math.min(14, Math.max(11, r.h * 0.1)))}px Jua, sans-serif`;
+      ctx.fillText(i < 2 ? '밀어서 뻗기' : '밀어서 디디기', x + w / 2, y + r.h - Math.min(18, r.h * 0.22));
       const f = this.padFinger[i];
       if (f) {
         ctx.fillStyle = C.pink;
