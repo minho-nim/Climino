@@ -181,34 +181,39 @@ test('몸 기술: 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼�
   expect(errors).toEqual([]);
 });
 
-test('두 엄지: 빈 곳을 누르고 있으면 버티고, 한 엄지를 떼면 그 손을 놓고, 둘 다 떼면 떨어진다', async ({ page, isMobile }) => {
-  test.skip(!isMobile, '여러 손가락 터치는 휴대폰에서만');
+test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡고, 떼도 잡은 채다', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '조종판은 터치 화면에서만');
   const errors = watchErrors(page);
   await open(page);
   await page.getByRole('button', { name: /^무한 멀리/ }).click();
   await expect.poll(async () => (await diag(page)).screen).toBe('play');
   await settle(page);
-  const body = (await diag(page)).body!;
   const box = (await page.locator('#game-canvas').boundingBox())!;
-  const spot = async (x: number) => {
-    const p = await page.evaluate(([px, py]) => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(px, py), [x, body.y + 0.6]);
-    return { x: box.x + p.x, y: box.y + p.y };
-  };
-  const left = await spot(body.x - 1.8);
-  const right = await spot(body.x + 1.8);
+  // 등반가가 조종판(아래 24%)에 가리지 않는다
+  const body = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('body'));
+  expect(body!.y).toBeLessThan(box.height * 0.76 - 40);
+  // 지금 잡은 곳보다 높은 닿는 홀드로, 그 손 판을 그만큼 민다
+  const all = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
+  const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
+  const target = all.filter((h) => h.y > held + 0.1).sort((a, b) => a.y - b.y)[0];
+  expect(target).toBeTruthy();
+  const hand = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), target.hand === 0 ? 'handL' : 'handR'))!;
+  const hold = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id))!;
+  const start = { x: box.x + box.width * (target.hand === 0 ? 0.25 : 0.75), y: box.y + box.height - 60 };
+  const end = { x: start.x + (hold.x - hand.x) / 2.5, y: start.y + (hold.y - hand.y) / 2.5 };
   const cdp = await page.context().newCDPSession(page);
-  const touch = (type: 'touchStart' | 'touchEnd', points: { x: number; y: number }[]) =>
-    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((p, i) => ({ x: p.x, y: p.y, id: i })) });
-  await touch('touchStart', [left, right]);
-  await page.waitForTimeout(300);
-  expect((await diag(page)).hands).toBe(2);
-  // 오른 엄지만 뗀다 → 오른손을 놓고 턴다
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: left.x, y: left.y, id: 0 }] });
-  await expect.poll(async () => (await diag(page)).hands).toBe(1);
-  expect((await diag(page)).events.shake ?? 0).toBeGreaterThan(0);
-  // 왼 엄지도 뗀다 → 두 손 다 놓아 떨어진다
-  await touch('touchEnd', []);
-  await expect(page.locator('#over-reason')).toHaveText('두 손을 다 놓았어요', { timeout: 5000 });
+  const grabs = (await diag(page)).events.grab ?? 0;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start.x, y: start.y, id: 1 }] });
+  for (let i = 1; i <= 8; i += 1) {
+    const t = i / 8;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t, id: 1 }] });
+  }
+  await expect.poll(async () => (await diag(page)).events.grab ?? 0, { timeout: 3000 }).toBeGreaterThan(grabs);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(400);
+  const d = await diag(page);
+  expect(d.hands).toBe(2);
+  expect(d.status).toBe('climbing');
   expect(errors).toEqual([]);
 });
 

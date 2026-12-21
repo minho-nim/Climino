@@ -9,6 +9,8 @@ import { Wall2D } from '../render/Wall2D';
 import { Sfx } from '../ui/Sfx';
 
 const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
+/** 조종판에서 손가락 1px을 밀면 손이 몇 px만큼 뻗는지 */
+const PAD_GAIN = 2.5;
 
 /**
  * 손가락 하나가 조종하는 것.
@@ -16,6 +18,8 @@ const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
  * foot: 발을 끌어 홀드에 놓기 · body: 몸통 끌기·당겨 뛰기
  */
 type Ctl =
+  /** 아래쪽 조종판: 손가락을 민 만큼 손이 뻗는다(트랙패드처럼). 떼도 잡은 손은 그대로 */
+  | { kind: 'pad'; hand: 0 | 1; px: Vec2; moved: boolean; anchor: Vec2 }
   | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null }
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
@@ -190,7 +194,7 @@ export class Game {
   private startPlay(kind: RunKind, grade: Grade | null, route: Route | null): void {
     this.beginRun(kind, grade, route);
     this.setScreen('play');
-    const tip = this.coarse ? '손·발을 끌어 홀드에 놓아요. 빈 곳을 엄지로 누르고 있으면 그 손이 버텨요' : '손·발을 끌어 홀드에 놓아요. 빈 곳을 끌면 몸을 당겨요';
+    const tip = this.coarse ? '아래 왼손·오른손 판을 밀어 손을 홀드로 뻗어요. 발은 끌어서 홀드에' : '손·발을 끌어 홀드에 놓아요. 빈 곳을 끌면 몸을 당겨요';
     const hints: Record<RunKind, string> = {
       endless: tip,
       grade: `${tip}. ${grade?.name ?? ''} 홀드만, 꼭대기(TOP)는 두 손으로!`,
@@ -340,6 +344,8 @@ export class Game {
       this.world.setClimber(run.climb.pose, run.climb.status === 'fallen');
       this.updateRings(run);
     }
+    // 휴대폰: 아래쪽에 손 조종판(엄지가 등반가를 가리지 않게)
+    this.world.padH = this.coarse && this.screen === 'play' ? Math.round(Math.min(190, this.canvas.clientHeight * 0.24)) : 0;
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
     this.snapCamera = false;
     this.publishDiagnostics();
@@ -576,7 +582,7 @@ export class Game {
 
   /** 손가락이 이 손을 조종 중인지 */
   private handBusy(hand: 0 | 1): boolean {
-    for (const c of this.ctls.values()) if (c.kind === 'hand' && c.hand === hand) return true;
+    for (const c of this.ctls.values()) if ((c.kind === 'hand' || c.kind === 'pad') && c.hand === hand) return true;
     return false;
   }
 
@@ -586,6 +592,20 @@ export class Game {
     if (climb.status !== 'climbing') return;
     const px = { x: e.clientX, y: e.clientY };
     const touch = e.pointerType !== 'mouse';
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.world.padH > 0 && e.clientY - rect.top > rect.height - this.world.padH) {
+      // 조종판: 그 손을 민 만큼 뻗는다
+      const hand: 0 | 1 = e.clientX - rect.left < rect.width / 2 ? 0 : 1;
+      if (this.handBusy(hand)) return;
+      const at = hand === 0 ? climb.pose.handL : climb.pose.handR;
+      const pad: Ctl = { kind: 'pad', hand, px, moved: false, anchor: { x: at.x, y: at.y } };
+      this.canvas.setPointerCapture(e.pointerId);
+      this.ctls.set(e.pointerId, pad);
+      this.world.padFinger[hand] = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      this.world.selected = LIMB_NAMES[hand];
+      if (climb.flight) this.queue({ kind: 'reach', hand, at: pad.anchor });
+      return;
+    }
     const pick = this.pickLimb(climb, p);
     let ctl: Ctl | null = null;
     if (climb.flight) {
@@ -604,7 +624,7 @@ export class Game {
       const b = climb.pose.body;
       ctl = { kind: 'body', px, moved: false, start: p, bodyStart: { x: b.x, y: b.y }, pull: null };
     } else {
-      // 빈 곳: 화면 왼쪽 반은 왼손, 오른쪽 반은 오른손(엄지로 누르고 있기)
+      // 빈 곳: 화면 왼쪽 반은 왼손, 오른쪽 반은 오른손. 끌면 그 손이 따라가고, 잡은 손이면 몸을 당긴다
       const hand: 0 | 1 = ndcX < 0 ? 0 : 1;
       if (this.handBusy(hand)) return;
       const b = climb.pose.body;
@@ -620,9 +640,22 @@ export class Game {
     const g = this.ctls.get(e.pointerId);
     const run = this.run;
     if (!g || !run || this.screen !== 'play') return;
-    if (!g.moved && Math.hypot(e.clientX - g.px.x, e.clientY - g.px.y) < 10) return;
-    g.moved = true;
     const rect = this.canvas.getBoundingClientRect();
+    if (g.kind === 'pad') {
+      this.world.padFinger[g.hand] = { x: e.clientX - rect.left, y: Math.max(rect.height - this.world.padH, e.clientY - rect.top) };
+    }
+    if (!g.moved && Math.hypot(e.clientX - g.px.x, e.clientY - g.px.y) < 6) return;
+    g.moved = true;
+    if (g.kind === 'pad') {
+      // 손가락을 민 만큼(2.5배) 손을 뻗는다
+      const k = PAD_GAIN * this.worldPerPixel();
+      const at = { x: g.anchor.x + (e.clientX - g.px.x) * k, y: g.anchor.y - (e.clientY - g.px.y) * k };
+      const climb = run.climb;
+      this.queue({ kind: 'reach', hand: g.hand, at });
+      const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
+      this.world.drag = { from, to: at, kind: 'limb', target: nearestHold(run.holds(), at.x, at.y, 0.3, (h) => canHand(h) && !h.off) };
+      return;
+    }
     const p = this.world.pointOnWall(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     if (!p) return;
     const climb = run.climb;
@@ -682,12 +715,15 @@ export class Game {
     const run = this.run;
     if (!g || !run || this.screen !== 'play') return;
     const climb = run.climb;
+    if (g.kind === 'pad') {
+      this.world.padFinger[g.hand] = null;
+      // 떼도 잡은 손은 그대로. 못 잡았으면 그만 뻗고 늘어뜨린다
+      if (!climb.hands[g.hand]) this.queue({ kind: 'reach', hand: g.hand, at: null });
+      return;
+    }
     if (g.kind === 'hand') {
       const holding = climb.hands[g.hand] !== null;
-      if (holding && g.thumb && g.touch) {
-        // 엄지를 떼면 그 손을 놓는다(다른 손이 버티지 않으면 떨어진다)
-        this.cmdQueue.push({ kind: 'let', hand: g.hand });
-      } else if (!holding) {
+      if (!holding) {
         this.queue({ kind: 'reach', hand: g.hand, at: null });
       }
       // 몸을 당기던 손가락이 없으면 힘을 뺀다
@@ -708,6 +744,7 @@ export class Game {
 
   private endGrip(): void {
     this.ctls.clear();
+    this.world.padFinger = [null, null];
     this.world.drag = null;
     this.world.selected = null;
   }

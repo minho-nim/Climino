@@ -65,6 +65,10 @@ export class Wall2D {
   private cam = { x: 0, y: 3 };
   private shakeOff = { x: 0, y: 0 };
   drag: DragMark | null = null;
+  /** 아래쪽 손 조종판 높이(px). 0이면 없음(마우스). 등반가는 조종판 위쪽 가운데에 보인다 */
+  padH = 0;
+  /** 조종판마다 누르고 있는 손가락 자리(화면 px), 없으면 null */
+  padFinger: [Vec2 | null, Vec2 | null] = [null, null];
   /** 눌러 고른 팔다리(굵게 표시) */
   selected: 'handL' | 'handR' | 'footL' | 'footR' | 'body' | null = null;
   private W = 1;
@@ -141,7 +145,8 @@ export class Wall2D {
     const halfW = this.W / 2 / s;
     const halfH = this.H / 2 / s;
     // 등반가가 화면 가운데보다 조금 아래(위쪽 홀드가 더 보이게), 바닥 매트는 조금만
-    const ty = Math.max(halfH - 1.1, focus.y + 0.9);
+    const padM = this.padH / s;
+    const ty = Math.max(halfH - 1.1 - padM, focus.y + 0.9 - padM / 2);
     const room = WALL.halfWidth + 0.4 - halfW;
     const tx = room > 0 ? Math.max(-room, Math.min(room, focus.x * 0.8)) : 0;
     const k = instant ? 1 : 1 - Math.exp(-dt * 4);
@@ -342,6 +347,44 @@ export class Wall2D {
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+    if (this.padH > 0) this.drawPads();
+  }
+
+  /** 아래쪽 손 조종판 둘: 왼쪽 = 왼손, 오른쪽 = 오른손 */
+  private drawPads(): void {
+    const ctx = this.ctx;
+    const W = this.W;
+    const H = this.H;
+    const h = this.padH;
+    const gap = 10;
+    const w = (W - gap * 3) / 2;
+    for (const i of [0, 1] as const) {
+      const x = gap + i * (w + gap);
+      const y = H - h + 4;
+      const on = this.padFinger[i] !== null;
+      ctx.fillStyle = on ? 'rgba(255,246,230,0.92)' : 'rgba(255,246,230,0.72)';
+      ctx.strokeStyle = C.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h - gap - 4, 18);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = on ? C.pink : 'rgba(36,26,58,0.55)';
+      ctx.font = `${Math.round(Math.min(22, h * 0.14))}px Jua, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(i === 0 ? '왼손' : '오른손', x + w / 2, y + 22);
+      ctx.fillStyle = 'rgba(36,26,58,0.4)';
+      ctx.font = `${Math.round(Math.min(14, h * 0.09))}px Jua, sans-serif`;
+      ctx.fillText('밀어서 뻗기', x + w / 2, y + (h - gap - 4) - 18);
+      const f = this.padFinger[i];
+      if (f) {
+        ctx.fillStyle = C.pink;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   private sticker(text: string, cx: number, cy: number, bg: string, fg: string): void {

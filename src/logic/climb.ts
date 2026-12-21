@@ -104,7 +104,7 @@ export class Climb {
   resting = false;
   moving: { hand: 0 | 1; target: Hold; from: Vec2; fromHold: Hold | null; t: number; dur: number } | null = null;
   flight: { t: number; tApex: number; target: Hold | null; launchY: number } | null = null;
-  footMoving: { foot: 0 | 1; target: Hold; from: Vec2; t: number; dur: number } | null = null;
+  footMoving: { foot: 0 | 1; target: Hold; from: Vec2; t: number; dur: number; auto?: boolean } | null = null;
   /** 몸통을 끌어 둔 자리(무게중심). 손을 옮기기 시작하면 풀린다. */
   bodyTarget: Vec2 | null = null;
   /** 손을 털며 쉬는 중(일부러 뗀 손) */
@@ -310,7 +310,7 @@ export class Climb {
         if (Math.hypot(f.target.x - hip.x, f.target.y - hip.y) <= PHYS.footReach + 0.08 && f.target.y <= hip.y + PHYS.footHigh + 0.05) {
           this.feet[f.foot] = f.target;
           events.push(f.target.y >= hip.y - PHYS.heelY ? 'heel' : 'step');
-        } else events.push('tooFar');
+        } else if (!f.auto) events.push('tooFar');
       }
     }
 
@@ -334,7 +334,11 @@ export class Climb {
           if (Math.hypot(h.x - hip.x, h.y - hip.y) > PHYS.footReach || h.y > hip.y - PHYS.heelY - 0.05) continue;
           if (!best || h.y > best.y) best = h;
         }
-        if (best) this.step(best, i, events);
+        if (best) {
+          this.step(best, i, events);
+          const fm = this.footMoving as Climb['footMoving'];
+          if (fm) fm.auto = true;
+        }
       }
       if (this.autoFeet) {
         this.footTimer -= dt;
