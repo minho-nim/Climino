@@ -126,6 +126,7 @@ test('만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ 
   await expect(page.locator('#editor-info')).toContainText('홀드 6개');
   await page.getByRole('button', { name: '시험 오르기' }).click();
   await expect(page.locator('#hud')).toBeVisible();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
 
   for (let i = 0; i < 10 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
   await expect(page.locator('#screen-clear')).toBeVisible();
@@ -141,6 +142,7 @@ test('만들기 → 시험 오르기 → 링크 → 친구가 도전', async ({ 
   await expect(friend.locator('#challenge-text')).toContainText('홀드 6개');
   await friend.getByRole('button', { name: '도전하기' }).click();
   await expect(friend.locator('#hud-sub')).toContainText('친구');
+  await expect.poll(async () => (await diag(friend)).screen).toBe('play');
   for (let i = 0; i < 10 && (await diag(friend)).screen === 'play'; i += 1) await climbOneHold(friend);
   await expect(friend.locator('#screen-clear')).toBeVisible();
   await expect(friend.locator('#clear-compare')).toContainText('친구');

@@ -56,7 +56,7 @@ export class Figure2D {
   }
 
   /** ctx는 미터 좌표(y 위쪽)로 맞춰 둔 상태로 부른다. */
-  draw(ctx: CanvasRenderingContext2D, p: Pose, fallen: boolean): void {
+  draw(ctx: CanvasRenderingContext2D, p: Pose, fallen: boolean, _selected: string | null = null, _time = 0): void {
     const hands = [p.handL, p.handR];
     const handMid = (p.handL.x + p.handR.x) / 2;
     const tilt = fallen ? 0 : -Math.max(-0.3, Math.min(0.3, (handMid - p.body.x) * 0.3));

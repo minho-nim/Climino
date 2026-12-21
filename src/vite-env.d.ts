@@ -23,12 +23,8 @@ interface ThreeGameDiagnostics {
   holdCount: number;
   editHolds: number;
   shareLink: string;
-  renderer: {
-    calls: number;
-    triangles: number;
-    geometries: number;
-    textures: number;
-  };
+  /** 그리는 홀드·분필 가루 수 */
+  draw: { holds: number; particles: number };
   canvas: {
     clientWidth: number;
     clientHeight: number;

@@ -1,16 +1,11 @@
-import * as THREE from 'three';
-import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
 import { GRADES, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
-import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { Climb, type ClimbEvent, type FailReason, type Vec2 } from '../logic/climb';
 import { buildGradeRoute, gradeById } from '../logic/grades';
 import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/records';
 import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
 import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
-import { Climber } from '../render/Climber';
-import { World } from '../render/World';
-import { installLook, readLook } from '../render/looks';
+import { Wall2D } from '../render/Wall2D';
 import { Sfx } from '../ui/Sfx';
 
 type Screen = 'title' | 'grades' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
@@ -62,10 +57,7 @@ function safeStorage(): Storage | null {
 }
 
 export class Game {
-  private readonly renderer: THREE.WebGLRenderer;
-  private readonly world = new World();
-  private readonly climber = new Climber(this.world.toonGradient);
-  private outline!: OutlineEffect;
+  private readonly world: Wall2D;
   private readonly sfx = new Sfx();
   private readonly loop: Loop;
   private readonly storage = safeStorage();
@@ -97,24 +89,12 @@ export class Game {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.renderer = createRenderer(canvas);
-    this.world.scene.add(this.climber.group);
+    this.world = new Wall2D(canvas);
     this.records = loadRecords(this.storage);
-    // 만화 외곽선: 남색 잉크, 화면 크기에 비례한 두께
-    this.outline = new OutlineEffect(this.renderer, { defaultThickness: 0.009, defaultColor: [0.09, 0.06, 0.17] });
-    const look = readLook();
-    const lookTick = look ? installLook(look, this.renderer, this.world, this.climber) : null;
     this.loop = new Loop(
       (dt) => this.update(dt),
-      () => {
-        if (lookTick) {
-          lookTick();
-          this.renderer.render(this.world.scene, this.world.camera);
-        } else this.outline.render(this.world.scene, this.world.camera);
-      },
+      () => this.world.render(),
     );
-    // Jua 글꼴이 늦게 오면 벽의 높이 스티커를 다시 그린다
-    void document.fonts?.load('64px Jua').then(() => this.world.resetMarkers()).catch(() => undefined);
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     this.buildGradeList();
@@ -126,7 +106,7 @@ export class Game {
     if (fromLink === null) this.toast('링크가 깨졌어요. 다른 모드부터 올라 보세요.');
     if (fromLink) this.challenge = fromLink;
 
-    resizeRenderer(this.renderer, this.world.camera, 2);
+    this.world.resize();
     this.showTitle();
     this.installTestHooks();
   }
@@ -138,7 +118,6 @@ export class Game {
   dispose(): void {
     this.loop.stop();
     this.sfx.dispose();
-    this.renderer.dispose();
     window.__THREE_GAME_DIAGNOSTICS__ = undefined;
     window.__THREE_GAME_TEST_HOOKS__ = undefined;
   }
@@ -188,7 +167,7 @@ export class Game {
     this.snapCamera = true;
     this.world.syncHolds(holds());
     this.world.setBest(kind === 'endless' ? this.records.endless : null, WALL.startHoldY);
-    this.climber.group.visible = true;
+    this.world.setClimber(climb.pose);
   }
 
   private startPlay(kind: RunKind, grade: Grade | null, route: Route | null): void {
@@ -315,7 +294,7 @@ export class Game {
 
   private update(dt: number): void {
     this.frame += 1;
-    resizeRenderer(this.renderer, this.world.camera, 2);
+    this.world.resize();
     if (this.pausedForScreenshot) {
       this.publishDiagnostics();
       return;
@@ -341,7 +320,7 @@ export class Game {
       this.world.showRings([], []);
     } else if (run) {
       focus = run.climb.pose.body;
-      this.climber.update(run.climb.pose, run.climb.pose.feet, dt, run.climb.status === 'fallen');
+      this.world.setClimber(run.climb.pose, run.climb.status === 'fallen');
       this.updateRings(run);
     }
     this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
@@ -527,9 +506,7 @@ export class Game {
   }
 
   private worldPerPixel(): number {
-    const cam = this.world.camera;
-    const visible = 2 * cam.position.z * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
-    return visible / Math.max(1, this.canvas.clientHeight);
+    return this.world.worldPerPixel;
   }
 
   private pause(): void {
@@ -605,7 +582,7 @@ export class Game {
 
   private openEditor(): void {
     this.run = null;
-    this.climber.group.visible = false;
+    this.world.setClimber(null);
     this.world.setBest(null, 0);
     this.setScreen('edit');
     this.snapCamera = true;
@@ -732,9 +709,9 @@ export class Game {
       holdScreenPos: (id: number) => {
         const h = this.run?.holds().find((x) => x.id === id);
         if (!h) return null;
-        return this.world.toScreen(h.x, h.y, this.canvas.clientWidth, this.canvas.clientHeight);
+        return this.world.toScreen(h.x, h.y);
       },
-      wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y, this.canvas.clientWidth, this.canvas.clientHeight),
+      wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y),
       reachable: () => {
         const run = this.run;
         if (!run || run.climb.busy) return [];
@@ -750,7 +727,6 @@ export class Game {
   }
 
   private publishDiagnostics(): void {
-    const info = this.renderer.info;
     const c = this.run?.climb;
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
@@ -771,12 +747,7 @@ export class Game {
       holdCount: this.run?.holds().length ?? this.editHolds.length,
       editHolds: this.editHolds.length,
       shareLink: this.lastShareLink,
-      renderer: {
-        calls: info.render.calls,
-        triangles: info.render.triangles,
-        geometries: info.memory.geometries,
-        textures: info.memory.textures,
-      },
+      draw: this.world.stats,
       canvas: {
         clientWidth: this.canvas.clientWidth,
         clientHeight: this.canvas.clientHeight,
