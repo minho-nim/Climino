@@ -44,10 +44,11 @@ async function settle(page: Page): Promise<void> {
 async function climbOneHold(page: Page): Promise<boolean> {
   await settle(page);
   if ((await diag(page)).screen !== 'play') return false;
-  // 힘이 반 아래면 쉬며 채운다(편 팔·발)
+  // 힘이 반 아래면, 쉬는 자세(힘 막대 '쉬는 중')일 때만 쉬며 채운다. 아니면 계속 오른다(사람처럼)
   await expect.poll(async () => {
     const d = await diag(page);
-    return d.screen !== 'play' || (d.meter ?? 1) > 0.6;
+    const resting = (await page.locator('#hud-meter-label').textContent())?.includes('쉬는 중');
+    return d.screen !== 'play' || (d.meter ?? 1) > 0.6 || !resting;
   }, { intervals: [100], timeout: 8000 }).toBe(true).catch(() => undefined);
   const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
   const all = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
@@ -267,7 +268,7 @@ test('처음 시작하면 플레이 방법이 먼저 뜨고, 시작하기를 누
   await page.getByRole('button', { name: /^무한 멀리/ }).click();
   await expect(page.locator('#screen-howto')).toBeVisible();
   await expect(page.locator('#screen-howto')).toContainText('손 뻗기');
-  await expect(page.locator('#screen-howto')).toContainText('발은 저절로 따라 올라와요');
+  await expect(page.locator('#screen-howto')).toContainText('발은 저절로 따라와요');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
   await page.getByRole('button', { name: '시작하기' }).click();

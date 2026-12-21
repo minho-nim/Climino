@@ -250,14 +250,12 @@ export class Game {
   private showHowto(): void {
     const advanced = this.settings().advanced;
     $('[data-howto="reach"]').textContent = this.coarse
-      ? '화면 아래 왼손·오른손 판을 잡고 싶은 홀드 쪽으로 밀어요. 그 방향 앞에 있는 흰 고리 홀드를 잡아요(멀리 밀어도 첫 홀드에서 멈춰요). 손가락을 떼도 잡은 채예요.'
-      : '손을 마우스로 잡고 싶은 홀드 쪽으로 끌어요. 그 방향 앞에 있는 흰 고리 홀드를 잡아요.';
-    $('[data-howto="feet"]').textContent = advanced ? '발은 직접 끌어 점선 고리 홀드에 올려요.' : '발은 저절로 따라 올라와요.';
+      ? '아래 판을 흰 고리 홀드 쪽으로 밀면 그 손이 잡아요. 한 손씩 번갈아요.'
+      : '손을 흰 고리 홀드 쪽으로 끌면 잡아요. 한 손씩 번갈아요.';
+    $('[data-howto="feet"]').textContent = advanced ? '발도 끌어서 디뎌요.' : '발은 저절로 따라와요.';
     const note = $('#howto-advanced');
     note.hidden = false;
-    note.textContent = advanced
-      ? '고급 모드: 발을 끌어 홀드에 놓아요. 몸통을 아래로 당겼다 놓으면 위로 뛰고, 가장 높이 떴을 때 손을 뻗으면 먼 홀드도 잡아요.'
-      : '익숙해지면 처음 화면에서 고급 모드를 켜 보세요. 발을 직접 놓고 몸을 당겨 뛸 수 있어요.';
+    note.textContent = advanced ? '고급 모드: 몸통을 아래로 당겼다 놓으면 뛰어요.' : '고급 모드를 켜면 발도 직접 놓아요.';
     $('#howto-start').textContent = this.pendingStart ? '시작하기' : '알겠어요';
     $('#howto-back').hidden = !this.pendingStart;
     this.setScreen('howto');

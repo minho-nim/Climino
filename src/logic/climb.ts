@@ -788,6 +788,9 @@ export class Climb {
     this.footMoving = null;
     this.flight = null;
     this.bodyTarget = null;
+    // 뻗던 손도 같이 떨어진다(팔이 홀드에 남아 늘어나 보이지 않게)
+    this.aim = [null, null];
+    this.freeHand = [null, null];
     events.push('fall');
   }
 
