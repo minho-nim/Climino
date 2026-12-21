@@ -18,16 +18,35 @@ export interface Vec2 {
   y: number;
 }
 
+/** 발 쓰는 법: 발끝으로 디딤 · 뒤꿈치 걸기(힐훅) · 홀드 없이 벽 밀기(스미어) · 옆으로 뻗어 균형(플래깅) · 늘어뜨림 */
+export type FootMode = 'toe' | 'heel' | 'smear' | 'flag' | 'dangle';
+
 /** 그리기에 필요한 자세. */
 export interface Pose {
   body: Vec2;
   handL: Vec2;
   handR: Vec2;
-  /** 발 위치(디딘 곳). null이면 늘어뜨림. */
+  /** 발 위치(디딘 곳). null이면 홀드에 없음(footMode가 스미어·플래깅·늘어뜨림). */
   feet: [Vec2 | null, Vec2 | null];
+  footMode: [FootMode, FootMode];
+  /** 손을 털며 쉬는 중 */
+  shake: [boolean, boolean];
+  /** 팔이 터질 듯함(0~1): 떨림 */
+  pump: number;
   /** 몸을 던져 날거나 떨어지는 중 */
   airborne: boolean;
 }
+
+/** 팔다리 번호: 0 왼손 · 1 오른손 · 2 왼발 · 3 오른발 */
+export type Limb = 0 | 1 | 2 | 3;
+
+/** 입력: 홀드를 누름(알맞은 손·발이 감) · 손으로만 · 팔다리를 끌어다 놓음 · 몸통 끌기 · 당겼다 놓아 뛰기 */
+export type Cmd =
+  | { kind: 'hand'; hold: Hold }
+  | { kind: 'foot'; hold: Hold }
+  | { kind: 'limb'; limb: Limb; hold: Hold | null }
+  | { kind: 'body'; at: Vec2 | null }
+  | { kind: 'sling'; pull: Vec2 };
 
 export type ClimbEvent =
   | 'grab'
@@ -42,11 +61,17 @@ export type ClimbEvent =
   | 'slipping'
   | 'slip'
   | 'fall'
-  | 'top';
+  | 'top'
+  | 'step'
+  | 'heel'
+  | 'deadpoint'
+  | 'whiff'
+  | 'shake';
 
 export type Plan = { hand: 0 | 1; dyno: boolean } | { deny: 'tooFar' | 'offRoute' | 'footOnly' } | null;
 
 const v = (x: number, y: number): Vec2 => ({ x, y });
+const isHold = (x: Hold | Cmd): x is Hold => 'id' in x;
 const SIDE = [-1, 1] as const;
 
 /** 남은 손 stay에서 손 hand로 target을 잡을 때의 거리(어깨 폭 반영). PHYS.staticReach와 비교한다. */
@@ -73,11 +98,24 @@ export class Climb {
   /** 지금 쉬면서 힘이 차오르는 자세인지(두 손 큰 홀드 + 부담 작음). */
   resting = false;
   moving: { hand: 0 | 1; target: Hold; from: Vec2; fromHold: Hold | null; t: number; dur: number } | null = null;
-  flight: { t: number; tApex: number; target: Hold; launchY: number } | null = null;
+  flight: { t: number; tApex: number; target: Hold | null; launchY: number } | null = null;
+  footMoving: { foot: 0 | 1; target: Hold; from: Vec2; t: number; dur: number } | null = null;
+  /** 몸통을 끌어 둔 자리(무게중심). 손을 옮기기 시작하면 풀린다. */
+  bodyTarget: Vec2 | null = null;
+  /** 손을 털며 쉬는 중(일부러 뗀 손) */
+  shake: [boolean, boolean] = [false, false];
+  /** 발이 지금 어떻게 디뎠는지 */
+  footMode: [FootMode, FootMode] = ['dangle', 'dangle'];
+  /** 손마다 팔 굽힘 배율(1 = 편 팔) */
+  bend: [number, number] = [1, 1];
+  /** 가만히 있을 때 무릎을 굽혀 엉덩이를 내리는 정도(m): 팔을 펴고 뼈로 매달리게 된다 */
+  relax = 0;
+  /** 발을 저절로 옮김(봇·시험용). 사람은 직접 놓는다. */
+  readonly autoFeet: boolean;
   readonly pose: Pose;
 
   private readonly holds: () => readonly Hold[];
-  private pending: Hold | null = null;
+  private pending: Hold | Cmd | null = null;
   private footTimer = 0;
   private slipT: [number, number] = [0, 0];
   private readonly startY: number;
@@ -85,15 +123,25 @@ export class Climb {
   private warnedMatch = false;
   private readonly footPos: [Vec2 | null, Vec2 | null] = [null, null];
 
-  constructor(holds: () => readonly Hold[]) {
+  constructor(holds: () => readonly Hold[], opts: { autoFeet?: boolean } = {}) {
     this.holds = holds;
+    this.autoFeet = opts.autoFeet ?? false;
     const start = [...holds()].filter(canHand).sort((a, b) => a.y - b.y).slice(0, 2);
     const a = start[0];
     const b = start[1] ?? start[0];
     this.hands = a.x <= b.x ? [a, b] : [b, a];
     this.startY = Math.min(a.y, b.y);
     this.p = v((a.x + b.x) / 2, Math.min(a.y, b.y) - PHYS.shoulderY - PHYS.armLen * 0.95);
-    this.pose = { body: v(0, 0), handL: v(0, 0), handR: v(0, 0), feet: [null, null], airborne: false };
+    this.pose = {
+      body: v(0, 0),
+      handL: v(0, 0),
+      handR: v(0, 0),
+      feet: [null, null],
+      footMode: ['dangle', 'dangle'],
+      shake: [false, false],
+      pump: 0,
+      airborne: false,
+    };
     this.pickFeet();
     // 처음 자세가 자리 잡게 잠깐 돌린다(힘은 쓰지 않음).
     for (let i = 0; i < 120; i += 1) this.physics(1 / 120, []);
@@ -117,6 +165,37 @@ export class Climb {
 
   get busy(): boolean {
     return this.moving !== null || this.flight !== null;
+  }
+
+  /** 엉덩이(발 i 쪽) 자리 */
+  hip(i: 0 | 1): Vec2 {
+    return v(this.p.x + SIDE[i] * 0.1, this.p.y - PHYS.hipY);
+  }
+
+  /** 이 홀드에 발을 올리면 어느 발이 가는지(못 가면 null). */
+  footPlan(target: Hold): 0 | 1 | null {
+    if (!canFoot(target) || this.status !== 'climbing' || this.flight) return null;
+    const ok: (0 | 1)[] = [];
+    for (const i of [0, 1] as const) {
+      const hip = this.hip(i);
+      const d = Math.hypot(target.x - hip.x, target.y - hip.y);
+      if (d <= PHYS.footReach && target.y <= hip.y + PHYS.footHigh && this.feet[i]?.id !== target.id) ok.push(i);
+    }
+    if (ok.length === 0) return null;
+    if (ok.length === 1) return ok[0];
+    // 홀드 쪽 발, 같으면 빈 발·낮은 발
+    const side: 0 | 1 = target.x < this.p.x ? 0 : 1;
+    const other: 0 | 1 = side === 0 ? 1 : 0;
+    if (Math.abs(target.x - this.p.x) > 0.12) return side;
+    const fy = (i: 0 | 1) => this.feet[i]?.y ?? -Infinity;
+    return fy(side) <= fy(other) ? side : other;
+  }
+
+  /** 누른 홀드에 손이 갈지 발이 갈지: 허리 아래는 발, 발 홀드는 발, 나머지는 손. */
+  limbFor(target: Hold): 'hand' | 'foot' {
+    if (!canHand(target)) return 'foot';
+    if (target.y < this.p.y - 0.12 && this.footPlan(target) !== null) return 'foot';
+    return 'hand';
   }
 
   /** 이 홀드를 누르면 어떻게 되는지: 어느 손이 가는지, 뛰어 잡기인지, 못 가는지. */
@@ -153,19 +232,28 @@ export class Climb {
     return { hand: pick.hand, dyno: pick.dist > PHYS.staticReach };
   }
 
-  /** dt는 1/120초 이하로 나눠 부른다. tap: 이번에 누른 홀드. */
-  update(dt: number, tap: Hold | null): ClimbEvent[] {
+  /** dt는 1/120초 이하로 나눠 부른다. input: 이번에 누른 홀드(알맞은 손·발이 감) 또는 명령. */
+  update(dt: number, input: Hold | Cmd | null): ClimbEvent[] {
     const events: ClimbEvent[] = [];
     if (this.status === 'fallen') {
       this.fallStep(dt);
       this.syncPose(dt);
       return events;
     }
-    if (tap) this.pending = tap;
-    if (this.status === 'climbing' && this.pending && !this.busy) {
-      const target = this.pending;
-      this.pending = null;
-      this.act(target, events);
+    if (input) {
+      // 몸통 끌기는 기다리지 않고 바로
+      if (!isHold(input) && input.kind === 'body') this.setBody(input.at);
+      else if (this.flight) this.tryCatch(input, events);
+      else this.pending = input;
+    }
+    if (this.status === 'climbing' && this.pending && !this.flight) {
+      const cmd = this.pending;
+      const isFoot = !isHold(cmd) && (cmd.kind === 'foot' || (cmd.kind === 'limb' && cmd.limb >= 2));
+      // 손은 손을 옮기는 중이 아니면, 발은 발을 옮기는 중이 아니면 바로
+      if (isFoot ? !this.footMoving : !this.moving) {
+        this.pending = null;
+        this.dispatch(cmd, events);
+      }
     }
 
     this.physics(dt, events);
@@ -187,6 +275,7 @@ export class Climb {
         this.moving = null;
         const other = this.hands[m.hand === 0 ? 1 : 0];
         this.hands[m.hand] = m.target;
+        this.shake[m.hand] = false;
         this.slipT[m.hand] = 0;
         events.push(other?.id === m.target.id ? 'match' : 'grab');
         this.afterGrab(events);
@@ -194,14 +283,29 @@ export class Climb {
       }
     }
 
+    if (this.footMoving) {
+      const f = this.footMoving;
+      f.t += dt;
+      if (f.t >= f.dur) {
+        this.footMoving = null;
+        const hip = this.hip(f.foot);
+        if (Math.hypot(f.target.x - hip.x, f.target.y - hip.y) <= PHYS.footReach + 0.08 && f.target.y <= hip.y + PHYS.footHigh + 0.05) {
+          this.feet[f.foot] = f.target;
+          events.push(f.target.y >= hip.y - PHYS.heelY ? 'heel' : 'step');
+        } else events.push('tooFar');
+      }
+    }
+
     if (this.flight) this.flightStep(dt, events);
 
     if (this.status === 'climbing' && !this.flight) {
-      this.footTimer -= dt;
-      if (this.footTimer <= 0) {
-        this.footTimer = PHYS.footEvery;
-        // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리는 중에는 발을 따라 올린다)
-        if (this.speed < 1.2 || this.moving) this.pickFeet();
+      if (this.autoFeet) {
+        this.footTimer -= dt;
+        if (this.footTimer <= 0) {
+          this.footTimer = PHYS.footEvery;
+          // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리는 중에는 발을 따라 올린다)
+          if (this.speed < 1.2 || this.moving) this.pickFeet();
+        }
       }
       this.gripStep(dt, events);
     }
@@ -211,7 +315,165 @@ export class Climb {
 
   // ───────── 행동 ─────────
 
-  private act(target: Hold, events: ClimbEvent[]): void {
+  private dispatch(cmd: Hold | Cmd, events: ClimbEvent[]): void {
+    if (isHold(cmd)) {
+      if (this.limbFor(cmd) === 'foot') this.step(cmd, null, events);
+      else this.act(cmd, events);
+      return;
+    }
+    switch (cmd.kind) {
+      case 'hand':
+        this.act(cmd.hold, events);
+        break;
+      case 'foot':
+        this.step(cmd.hold, null, events);
+        break;
+      case 'limb':
+        if (cmd.limb >= 2) {
+          const foot = (cmd.limb - 2) as 0 | 1;
+          if (cmd.hold) this.step(cmd.hold, foot, events);
+          else this.feet[foot] = null; // 발을 떼서 옆으로 뻗거나 벽을 민다
+        } else {
+          const hand = cmd.limb as 0 | 1;
+          if (cmd.hold) this.act(cmd.hold, events, hand);
+          else if (this.hands[hand === 0 ? 1 : 0] && this.hands[hand]) {
+            // 한 손을 떼고 턴다(다른 손으로 버티며 쉬기)
+            this.hands[hand] = null;
+            this.shake[hand] = true;
+            events.push('shake');
+          }
+        }
+        break;
+      case 'sling':
+        this.sling(cmd.pull, events);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** 발 옮기기. foot을 안 주면 알맞은 발. */
+  private step(target: Hold, foot: 0 | 1 | null, events: ClimbEvent[]): void {
+    if (target.off) {
+      events.push('offRoute');
+      return;
+    }
+    let i = foot ?? this.footPlan(target);
+    if (i !== null && foot !== null) {
+      const hip = this.hip(i);
+      if (Math.hypot(target.x - hip.x, target.y - hip.y) > PHYS.footReach || target.y > hip.y + PHYS.footHigh) i = null;
+    }
+    if (i === null) {
+      events.push('tooFar');
+      return;
+    }
+    const prev = this.feet[i];
+    const from = prev ? v(prev.x, prev.y) : v(this.hip(i).x + SIDE[i] * 0.15, this.hip(i).y - 0.6);
+    this.feet[i] = null;
+    this.footMoving = { foot: i, target, from, t: 0, dur: PHYS.footMoveBase + PHYS.footMovePerM * Math.hypot(target.x - from.x, target.y - from.y) };
+  }
+
+  /** 몸통을 끌어 무게중심을 옮긴다(팔이 닿는 데까지). null이면 놓는다. */
+  private setBody(at: Vec2 | null): void {
+    if (!at) {
+      this.bodyTarget = null;
+      return;
+    }
+    let x = at.x;
+    let y = at.y;
+    const dx = x - this.p.x;
+    const dy = y - this.p.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 0.9) {
+      x = this.p.x + (dx / d) * 0.9;
+      y = this.p.y + (dy / d) * 0.9;
+    }
+    // 잡은 손에서 팔이 닿는 데까지만
+    for (const i of [0, 1] as const) {
+      const h = this.hands[i];
+      if (!h) continue;
+      const sx = x + SIDE[i] * 0.15 - h.x;
+      const sy = y + PHYS.shoulderY - h.y;
+      const l = Math.hypot(sx, sy);
+      const max = PHYS.armLen + PHYS.stretch * 0.5;
+      if (l > max) {
+        x = h.x + (sx / l) * max - SIDE[i] * 0.15;
+        y = h.y + (sy / l) * max - PHYS.shoulderY;
+      }
+    }
+    this.bodyTarget = v(x, y);
+  }
+
+  /** 몸을 당겼다 놓아 뛴다: 당긴 반대쪽으로, 많이 당길수록 세게. 잡는 건 꼭짓점에서 홀드를 눌러서. */
+  private sling(pull: Vec2, events: ClimbEvent[]): void {
+    if (this.busy || (!this.hands[0] && !this.hands[1])) return;
+    const len = Math.hypot(pull.x, pull.y);
+    if (len < 0.12) return;
+    const k = Math.min(1, len / PHYS.slingPull);
+    const power = 0.6 + 0.4 * Math.max(0, this.stamina) / PHYS.staminaMax;
+    const speed = Math.sqrt(2 * GRAVITY * PHYS.dynoRise * power) * (0.35 + 0.65 * k);
+    const vx = Math.max(-PHYS.dynoMaxVx, Math.min(PHYS.dynoMaxVx, (-pull.x / len) * speed));
+    const vy = (-pull.y / len) * speed;
+    this.vel.x = vx;
+    this.vel.y = vy;
+    this.stamina -= PHYS.dynoCost * (0.4 + 0.6 * k);
+    this.hands = [null, null];
+    this.feet = [null, null];
+    this.shake = [false, false];
+    this.slipT = [0, 0];
+    this.moving = null;
+    this.footMoving = null;
+    this.bodyTarget = null;
+    this.flight = { t: 0, tApex: Math.max(0.05, vy / GRAVITY), target: null, launchY: this.p.y };
+    events.push('dyno');
+  }
+
+  /** 날아가는 중 누름: 닿으면 가까운 손으로 잡는다. 꼭짓점 가까이일수록 덜 흔들린다. */
+  private tryCatch(input: Hold | Cmd, events: ClimbEvent[]): void {
+    const f = this.flight;
+    if (!f) return;
+    const target = isHold(input) ? input : input.kind === 'hand' || input.kind === 'foot' ? input.hold : input.kind === 'limb' ? input.hold : null;
+    const cand = target && canHand(target) ? target : f.target;
+    if (!cand) return;
+    let best: 0 | 1 | null = null;
+    let bestD = Infinity;
+    for (const i of [0, 1] as const) {
+      const d = Math.hypot(cand.x - (this.p.x + SIDE[i] * 0.15), cand.y - (this.p.y + PHYS.shoulderY));
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best === null || bestD > PHYS.armLen + PHYS.stretch || this.speed > PHYS.catchSpeed * 1.15) {
+      events.push('whiff');
+      return;
+    }
+    const off = Math.abs(f.t - f.tApex);
+    this.flight = null;
+    this.hands = [null, null];
+    this.hands[best] = cand;
+    if (off <= PHYS.deadpoint) {
+      this.vel.x *= 0.25;
+      this.vel.y *= 0.25;
+      this.stamina = Math.min(PHYS.staminaMax, this.stamina + PHYS.deadpointBonus);
+      events.push('deadpoint');
+    } else {
+      this.vel.x *= 0.6;
+      this.vel.y *= 0.6;
+    }
+    events.push('catch');
+    this.afterGrab(events);
+  }
+
+  private act(target: Hold, events: ClimbEvent[], force?: 0 | 1): void {
+    if (force !== undefined) {
+      const res = this.actWith(target, force);
+      if (res) {
+        events.push(res);
+        return;
+      }
+      return;
+    }
     const plan = this.plan(target);
     if (!plan) return;
     if ('deny' in plan) {
@@ -223,12 +485,35 @@ export class Climb {
       events.push('dyno');
       return;
     }
-    const hand = plan.hand;
+    this.startMove(plan.hand, target);
+  }
+
+  /** 정한 손으로 잡기(끌어다 놓기): 못 가면 이유 */
+  private actWith(target: Hold, hand: 0 | 1): ClimbEvent | null {
+    if (target.off) return 'offRoute';
+    if (!canHand(target)) return 'footOnly';
+    if (this.hands[hand]?.id === target.id) return null;
+    const stay = this.hands[hand === 0 ? 1 : 0];
+    const dist = stay ? reachDistance(stay, target, hand) : Math.hypot(target.x - this.p.x, target.y - (this.p.y + PHYS.shoulderY));
+    if (dist > (stay ? PHYS.staticReach : PHYS.armLen + PHYS.stretch)) {
+      if (stay && dist <= PHYS.dynoReach) {
+        this.launch(target);
+        return 'dyno';
+      }
+      return 'tooFar';
+    }
+    this.startMove(hand, target);
+    return null;
+  }
+
+  private startMove(hand: 0 | 1, target: Hold): void {
     const fromHold = this.hands[hand];
-    const from = fromHold ? v(fromHold.x, fromHold.y) : this.handRest(hand);
+    const from = fromHold ? v(fromHold.x, fromHold.y) : this.handNow(hand);
     const dist = Math.hypot(target.x - from.x, target.y - from.y);
     this.hands[hand] = null;
+    this.shake[hand] = false;
     this.slipT[hand] = 0;
+    this.bodyTarget = null;
     this.stamina -= PHYS.moveCost;
     this.moving = { hand, target, from, fromHold, t: 0, dur: PHYS.handMoveBase + PHYS.handMovePerM * dist };
   }
@@ -250,25 +535,18 @@ export class Climb {
     this.stamina -= PHYS.dynoCost;
     this.hands = [null, null];
     this.feet = [null, null];
+    this.shake = [false, false];
     this.slipT = [0, 0];
     this.moving = null;
+    this.footMoving = null;
+    this.bodyTarget = null;
     this.flight = { t: 0, tApex, target, launchY: this.p.y };
   }
 
   private flightStep(dt: number, events: ClimbEvent[]): void {
     const f = this.flight!;
     f.t += dt;
-    const sx = this.p.x;
-    const sy = this.p.y + PHYS.shoulderY;
-    const d = Math.hypot(f.target.x - sx, f.target.y - sy);
-    if (d <= PHYS.armLen + PHYS.stretch && this.speed <= PHYS.catchSpeed) {
-      this.flight = null;
-      this.hands = [f.target, f.target];
-      events.push('catch');
-      this.afterGrab(events);
-      this.footTimer = 0.25;
-      return;
-    }
+    // 잡는 건 누를 때(tryCatch). 꼭짓점을 지나 한참이면 떨어진다.
     if (f.t > f.tApex + PHYS.catchWindow) {
       this.flight = null;
       this.fall('missed', events);
@@ -297,7 +575,9 @@ export class Climb {
     this.hands = [null, null];
     this.feet = [null, null];
     this.moving = null;
+    this.footMoving = null;
     this.flight = null;
+    this.bodyTarget = null;
     events.push('fall');
   }
 
@@ -311,29 +591,64 @@ export class Climb {
     let footSupport = 0;
     let legUp = 0;
 
+    const handsOn = this.hands[0] !== null || this.hands[1] !== null;
+    // 가만히 있으면 굽은 팔이 펴질 때까지 무릎을 굽혀 엉덩이를 내린다(사람이 쉬는 자세)
+    const idle = handsOn && !this.moving && !this.bodyTarget && !this.flight;
+    if (idle) {
+      let short = 0;
+      for (const i of [0, 1] as const) {
+        const arm = this.armVector(i);
+        if (arm && arm.ny < 0.2) short = Math.max(short, PHYS.armLen * 0.96 - arm.len);
+      }
+      this.relax = Math.max(0, Math.min(PHYS.legLen - 0.42, this.relax + short * dt * 3));
+    } else {
+      this.relax = Math.max(0, this.relax - dt * 2.5);
+    }
+    const restLen = PHYS.legLen - this.relax;
     for (const i of [0, 1] as const) {
       const f = this.feet[i];
-      if (!f) continue;
+      if (!f) {
+        // 홀드 없는 발: 날거나 손이 없으면 늘어뜨리고, 다른 발이 디뎠으면 옆으로 뻗어 균형(플래깅), 아니면 벽을 민다(스미어)
+        const other = this.feet[i === 0 ? 1 : 0];
+        const mode: FootMode = this.flight || !handsOn ? 'dangle' : other ? 'flag' : 'smear';
+        this.footMode[i] = this.footMoving?.foot === i ? 'dangle' : mode;
+        if (mode === 'smear' && this.footMoving?.foot !== i) footSupport += PHYS.smearShare;
+        continue;
+      }
       const hx = p.x + SIDE[i] * 0.1;
       const hy = p.y - PHYS.hipY;
       const dx = hx - f.x;
       const dy = hy - (f.y + 0.09);
       const len = Math.hypot(dx, dy);
-      if (len > PHYS.legLen + PHYS.footCutSlack || dy < -0.05) {
+      const heel = dy < PHYS.heelY;
+      if (len > PHYS.footReach + PHYS.footCutSlack * 0.5 || dy < -(PHYS.footHigh + 0.12)) {
         this.feet[i] = null;
+        this.footMode[i] = 'dangle';
         events.push('footCut');
         continue;
       }
-      if (len < PHYS.legLen && len > 1e-3) {
+      if (heel) {
+        // 뒤꿈치 걸기: 밀지 않고 몸을 홀드 쪽으로 끌어당겨 팔 부담을 던다
+        this.footMode[i] = 'heel';
+        const pull = Math.max(0, len - 0.45);
+        if (len > 1e-3) {
+          ax -= (dx / len) * pull * 6;
+          ay -= (dy / len) * pull * 6;
+        }
+        footSupport += PHYS.heelShare * Math.max(0, 1 - Math.max(0, len - PHYS.legLen) / PHYS.footCutSlack);
+        continue;
+      }
+      this.footMode[i] = 'toe';
+      if (len < restLen && len > 1e-3) {
         const nx = dx / len;
         const ny = dy / len;
         const vn = vel.x * nx + vel.y * ny;
-        const force = Math.max(0, PHYS.legStiff * (PHYS.legLen - len) - PHYS.legDamp * vn);
+        const force = Math.max(0, PHYS.legStiff * (restLen - len) - PHYS.legDamp * vn);
         ax += nx * force;
         ay += ny * force;
         legUp += Math.max(0, ny * force);
       }
-      // 발이 받쳐 주는 몫: 엉덩이 바로 아래일수록, 다리가 덜 늘어날수록 크다(한 발 최대 40%)
+      // 발이 받쳐 주는 몫: 엉덩이 바로 아래일수록, 다리가 덜 늘어날수록 크다
       const under = Math.max(0, 1 - Math.abs(dx) / 0.9);
       const ext = len <= PHYS.legLen ? 1 : Math.max(0, 1 - (len - PHYS.legLen) / PHYS.footCutSlack);
       footSupport += PHYS.footShare * under * ext;
@@ -360,8 +675,23 @@ export class Climb {
       ay += dy + Math.max(0, GRAVITY - legUp);
       drive = Math.hypot(dx, dy) / GRAVITY;
     }
+    // 몸통을 끌어 둔 곳으로 무게중심을 옮긴다(팔·몸통 힘)
+    const bt = this.bodyTarget;
+    if (bt && !this.moving && anyHand && !this.flight) {
+      let dx = PHYS.bodyK * (bt.x - p.x) - PHYS.bodyD * vel.x;
+      let dy = PHYS.bodyK * (bt.y - p.y) - PHYS.bodyD * vel.y;
+      const mag = Math.hypot(dx, dy);
+      if (mag > PHYS.bodyMax) {
+        dx *= PHYS.bodyMax / mag;
+        dy *= PHYS.bodyMax / mag;
+      }
+      ax += dx;
+      ay += dy + Math.max(0, GRAVITY - legUp) * (bt.y > p.y - 0.05 ? 1 : 0.6);
+      drive = Math.max(drive, (Math.hypot(dx, dy) / GRAVITY) * (PHYS.bodyEffort / PHYS.driveEffort));
+    }
     // 몸을 옮기는 중에는 drive가 흔들림을 잡으므로 벽 저항은 공기 저항만큼만
-    const damp = this.flight || !anyHand || this.moving ? PHYS.airDrag : anyFoot ? PHYS.wallDampFeet : PHYS.wallDampHang;
+    const holding = this.moving || (bt && anyHand);
+    const damp = this.flight || !anyHand || holding ? PHYS.airDrag : anyFoot ? PHYS.wallDampFeet : PHYS.wallDampHang;
     ax -= vel.x * damp;
     ay -= vel.y * damp;
     vel.x += ax * dt;
@@ -372,7 +702,7 @@ export class Climb {
       for (const i of [0, 1] as const) {
         const arm = this.armVector(i);
         // 몸을 옮기는 중에는 drive가 맡고, 손이 어깨보다 낮으면 팔이 몸을 끌어내리지 않는다
-        if (!arm || arm.len <= PHYS.armLen || this.moving || arm.ny > 0) continue;
+        if (!arm || arm.len <= PHYS.armLen || this.moving || (this.bodyTarget && this.bodyTarget.y < this.p.y) || arm.ny > 0) continue;
         const want = -Math.min(PHYS.pullSpeed, (arm.len - PHYS.armLen) * PHYS.pullK);
         const vr = vel.x * arm.nx + vel.y * arm.ny;
         if (vr > want) {
@@ -427,7 +757,11 @@ export class Climb {
     this.armLoad = nHands === 0 ? 0 : Math.max(PHYS.wallMinLoad, 1 - Math.min(0.85, footSupport)) + swing * (anyFoot ? 0.3 : 1) + drive * PHYS.driveEffort;
     for (const i of [0, 1] as const) {
       const h = this.hands[i];
-      this.effort[i] = h ? this.armLoad / nHands / capacity(h) : 0;
+      const arm = this.armVector(i);
+      // 편 팔(뼈로 매달림)은 덜 지치고, 굽힌 팔(근육으로 버팀)은 더 지친다
+      const straight = arm ? Math.min(1, arm.len / PHYS.armLen) : 1;
+      this.bend[i] = 1 + PHYS.bendCost * Math.max(0, 0.93 - straight) / 0.93;
+      this.effort[i] = h ? (this.armLoad / nHands / capacity(h)) * this.bend[i] : 0;
     }
   }
 
@@ -451,9 +785,14 @@ export class Climb {
     }
     const e2 = this.effort[0] ** 2 + this.effort[1] ** 2;
     const bothBig = l && r && l.kind !== 'crimp' && r.kind !== 'crimp';
-    const resting = Boolean(bothBig) && Math.max(...this.effort) <= PHYS.restEffort && !this.moving;
-    this.resting = resting;
-    this.stamina += ((resting ? PHYS.restRegen : 0) - PHYS.pump * e2) * dt;
+    const straight = Math.max(this.bend[0], this.bend[1]) <= PHYS.straightRest;
+    const resting = Boolean(bothBig) && straight && Math.max(...this.effort) <= PHYS.restEffort && !this.moving && !this.bodyTarget;
+    // 한 손 털기: 다른 손이 버티는 동안 뗀 손이 풀린다
+    const shaking = (this.shake[0] || this.shake[1]) && !this.moving && (l ?? r) !== null;
+    const holdBig = (l ?? r)?.kind !== 'crimp';
+    this.resting = resting || (shaking && holdBig);
+    const regen = resting ? PHYS.restRegen : shaking ? PHYS.shakeRegen * (holdBig ? 1 : 0.4) : 0;
+    this.stamina += (regen - PHYS.pump * e2) * dt;
     this.stamina = Math.min(PHYS.staminaMax, this.stamina);
     if (this.stamina <= 0) {
       this.stamina = 0;
@@ -529,6 +868,14 @@ export class Climb {
     return v(this.p.x + SIDE[i] * 0.3, this.p.y + PHYS.shoulderY - 0.35);
   }
 
+  /** 지금 그려진 손 자리 */
+  private handNow(i: 0 | 1): Vec2 {
+    const h = i === 0 ? this.pose.handL : this.pose.handR;
+    return v(h.x, h.y);
+  }
+
+  private shakeT = 0;
+
   private syncPose(dt: number): void {
     const pose = this.pose;
     pose.body = v(this.p.x, this.p.y);
@@ -543,23 +890,37 @@ export class Climb {
         const k = 1 - (1 - Math.min(1, m.t / m.dur)) ** 2;
         out[i] = v(m.from.x + (m.target.x - m.from.x) * k, m.from.y + (m.target.y - m.from.y) * k + Math.sin(k * Math.PI) * 0.12);
       } else if (this.flight) {
-        const t = this.flight.target;
+        // 날 때: 팔을 뻗어 위로(목표가 있으면 그쪽으로)
         const sx = this.p.x + SIDE[i] * 0.15;
         const sy = this.p.y + PHYS.shoulderY;
+        const t = this.flight.target ?? v(sx + SIDE[i] * 0.25 + this.vel.x * 0.15, sy + 1);
         const len = Math.hypot(t.x - sx, t.y - sy) || 1;
         const reach = Math.min(len, PHYS.armLen);
         out[i] = v(sx + ((t.x - sx) / len) * reach + SIDE[i] * 0.06, sy + ((t.y - sy) / len) * reach);
+      } else if (this.shake[i]) {
+        // 손 털기: 허리 옆에서 흔든다
+        out[i] = v(this.p.x + SIDE[i] * 0.32 + Math.sin(this.shakeT * 24) * 0.05, this.p.y - 0.2 + Math.cos(this.shakeT * 19) * 0.03);
       } else if (this.status === 'fallen') {
         out[i] = v(this.p.x + SIDE[i] * 0.45, this.p.y + 0.55);
       } else {
         out[i] = this.handRest(i);
       }
     }
+    this.shakeT += dt;
     pose.handL = out[0];
     pose.handR = out[1];
+    pose.shake = [this.shake[0], this.shake[1]];
+    pose.pump = this.status === 'climbing' ? Math.max(0, Math.min(1, (0.35 - this.meter) / 0.25)) : 0;
+    pose.footMode = [this.footMode[0], this.footMode[1]];
     // 발은 부드럽게 옮겨 디딘다
     const k = Math.min(1, dt * 14);
     for (const i of [0, 1] as const) {
+      const fm = this.footMoving;
+      if (fm && fm.foot === i) {
+        const k2 = 1 - (1 - Math.min(1, fm.t / fm.dur)) ** 2;
+        this.footPos[i] = v(fm.from.x + (fm.target.x - fm.from.x) * k2, fm.from.y + (fm.target.y - fm.from.y) * k2 + Math.sin(k2 * Math.PI) * 0.1);
+        continue;
+      }
       const f = this.feet[i];
       if (!f) {
         this.footPos[i] = null;
@@ -570,5 +931,6 @@ export class Climb {
     }
     pose.feet = [this.footPos[0] ? { ...this.footPos[0] } : null, this.footPos[1] ? { ...this.footPos[1] } : null];
     pose.airborne = this.flight !== null || this.status === 'fallen';
+    if (pose.airborne) pose.footMode = ['dangle', 'dangle'];
   }
 }

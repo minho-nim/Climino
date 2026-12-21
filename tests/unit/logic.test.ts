@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GRADES, PHYS, ROUTE, WALL } from '../../src/config.ts';
-import { Climb, reachDistance } from '../../src/logic/climb.ts';
+import { Climb, reachDistance, type Cmd } from '../../src/logic/climb.ts';
 import { buildGradeRoute } from '../../src/logic/grades.ts';
 import { loadRecords, saveEndless, saveGradeTime } from '../../src/logic/records.ts';
 import { decodeRoute, encodeRoute, markTop, readRouteFromHash, routeLink, type Route } from '../../src/logic/route.ts';
@@ -9,7 +9,7 @@ import { EndlessWall, type Hold } from '../../src/logic/wall.ts';
 import { DT, playEndless, playGrade, playHolds } from './bots.ts';
 
 /** 몸을 dt 단위로 seconds초 돌린다. 처음 한 번만 tap. 일어난 일을 모아 돌려준다. */
-function run(c: Climb, seconds: number, tap: Hold | null = null): string[] {
+function run(c: Climb, seconds: number, tap: Hold | Cmd | null = null): string[] {
   const events: string[] = [];
   for (let t = 0; t < seconds; t += DT) {
     events.push(...c.update(DT, t === 0 ? tap : null));
@@ -98,7 +98,11 @@ test('잡기: 닿는 홀드는 몸을 끌어올려 잡고, 먼 홀드는 못 잡
   const c = new Climb(() => holds);
   assert.deepEqual(run(c, 0.1, holds[3]), ['tooFar']);
   assert.deepEqual(run(c, 0.1, holds[4]), ['offRoute']);
-  assert.deepEqual(run(c, 0.1, holds[5]), ['footOnly']);
+  // 발 홀드는 손으로 못 잡는다. 그냥 누르면 발이 간다(엉덩이 높이라 뒤꿈치 걸기)
+  assert.deepEqual(run(c, 0.1, { kind: 'hand', hold: holds[5] }), ['footOnly']);
+  const step = run(c, 0.6, holds[5]);
+  assert.ok(step.includes('step') || step.includes('heel'), step.join());
+  assert.ok(c.feet.some((f) => f?.id === 5), '발이 홀드에');
   const y0 = c.p.y;
   const ev = run(c, 1.5, holds[2]);
   assert.ok(ev.includes('grab'), ev.join());
@@ -114,20 +118,118 @@ test('손 고르기: 어깨 폭만큼 바깥쪽 손이 더 멀리 닿는다', ()
   assert.ok(reachDistance(stay, right, 1) < reachDistance(stay, right, 0) - 0.5);
 });
 
-test('뛰어 잡기: 힘이 있으면 포물선으로 날아가 잡고, 지치면 모자라 떨어진다', () => {
+/** 뛰어 잡기: 뛰고 나서 꼭짓점(tApex)에서 offset초 뒤에 누른다 */
+function dynoRun(c: Climb, target: Hold, offset: number, seconds = 2): string[] {
+  const ev: string[] = [...c.update(DT, target)];
+  let tapped = false;
+  for (let t = 0; t < seconds; t += DT) {
+    const f = c.flight;
+    const tap = !tapped && f && f.t >= f.tApex + offset ? target : null;
+    if (tap) tapped = true;
+    ev.push(...c.update(DT, tap));
+  }
+  return ev;
+}
+
+test('뛰어 잡기: 꼭짓점에서 누르면 데드포인트로 잡고, 늦거나 지치면 떨어진다', () => {
   const holds: Hold[] = [...START, { id: 2, x: 0.2, y: 4.3, kind: 'jug' }];
   const fresh = new Climb(() => holds);
   const plan = fresh.plan(holds[2]);
   assert.ok(plan && !('deny' in plan) && plan.dyno, '뛰어 잡기 거리');
-  const ev = run(fresh, 1.5, holds[2]);
-  assert.ok(ev.includes('dyno') && ev.includes('catch'), ev.join());
-  assert.deepEqual(fresh.hands.map((h) => h?.id), [2, 2]);
+  const s0 = fresh.stamina;
+  const ev = dynoRun(fresh, holds[2], 0);
+  assert.ok(ev.includes('dyno') && ev.includes('deadpoint') && ev.includes('catch'), ev.join());
+  assert.ok(fresh.hands.some((h) => h?.id === 2));
+  assert.ok(fresh.stamina > s0 - 30, '데드포인트는 힘을 덜 쓴다');
+
+  // 누르지 않으면 날아갔다가 떨어진다
+  const lazy = new Climb(() => holds);
+  const ev1 = dynoRun(lazy, holds[2], 99);
+  assert.ok(ev1.includes('fall'), ev1.join());
+  assert.equal(lazy.failReason, 'missed');
 
   const tired = new Climb(() => holds);
   tired.stamina = 25;
-  const ev2 = run(tired, 2, holds[2]);
+  const ev2 = dynoRun(tired, holds[2], -0.01);
   assert.ok(ev2.includes('dyno') && ev2.includes('fall'), ev2.join());
   assert.equal(tired.failReason, 'missed');
+});
+
+test('팔: 편 팔로 매달리면 굽힌 팔보다 덜 지친다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }];
+  const drain = (lift: number): number => {
+    const c = new Climb(() => holds);
+    run(c, 1.5);
+    c.stamina = 60;
+    const s0 = c.stamina;
+    // 몸통을 끌어 올려 팔을 굽히고 버틴다(lift 0이면 그대로 편 팔)
+    if (lift > 0) run(c, 0.01, { kind: 'body', at: { x: c.p.x, y: c.p.y + lift } });
+    run(c, 3);
+    return s0 - c.stamina;
+  };
+  const straight = drain(0);
+  const bent = drain(0.35);
+  assert.ok(bent > straight + 3, `굽힌 팔 ${bent.toFixed(1)} > 편 팔 ${straight.toFixed(1)}`);
+});
+
+test('털기: 한 손을 떼고 털면 힘이 찬다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }];
+  const c = new Climb(() => holds);
+  c.stamina = 40;
+  const ev = run(c, 0.05, { kind: 'limb', limb: 0, hold: null });
+  assert.ok(ev.includes('shake'), ev.join());
+  assert.equal(c.hands[0], null);
+  assert.ok(c.pose.shake[0], '왼손을 턴다');
+  run(c, 3);
+  assert.equal(c.status, 'climbing');
+  assert.ok(c.stamina > 45, `힘: ${c.stamina.toFixed(1)}`);
+  // 다시 잡으면 털기가 끝난다
+  run(c, 1, { kind: 'limb', limb: 0, hold: holds[0] });
+  assert.equal(c.hands.map((h) => h?.id)[0], 0);
+  assert.ok(!c.pose.shake[0]);
+});
+
+test('발: 홀드에 발을 디디면 손 부담이 줄고, 발을 떼면 다른 발은 옆으로 뻗는다(플래깅)', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }];
+  const c = new Climb(() => holds);
+  run(c, 1);
+  const withFeet = c.effort[0] + c.effort[1];
+  run(c, 0.05, { kind: 'limb', limb: 3, hold: null });
+  run(c, 1);
+  assert.equal(c.feet[1], null);
+  assert.equal(c.pose.footMode[1], 'flag');
+  run(c, 0.05, { kind: 'limb', limb: 2, hold: null });
+  run(c, 1);
+  assert.deepEqual(c.pose.footMode, ['smear', 'smear'], '발 홀드가 없으면 벽을 민다');
+  const smear = c.effort[0] + c.effort[1];
+  assert.ok(smear > withFeet, `발 홀드 ${withFeet.toFixed(2)} < 스미어 ${smear.toFixed(2)}`);
+  // 다시 발을 올린다
+  const ev = run(c, 1, { kind: 'limb', limb: 2, hold: holds[2] });
+  assert.ok(ev.includes('step'), ev.join());
+  assert.equal(c.feet[0]?.id, 2);
+});
+
+test('몸통: 끌면 무게중심이 그쪽으로 가고, 당겼다 놓으면 반대쪽으로 뛴다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: -0.15, y: 0.6, kind: 'foot' }, { id: 3, x: 0.35, y: 0.65, kind: 'foot' }, { id: 4, x: 0.5, y: 4.1, kind: 'jug' }];
+  const c = new Climb(() => holds);
+  run(c, 1);
+  const x0 = c.p.x;
+  run(c, 1, { kind: 'body', at: { x: x0 + 0.4, y: c.p.y } });
+  assert.ok(c.p.x > x0 + 0.25, `${x0.toFixed(2)} → ${c.p.x.toFixed(2)}`);
+  run(c, 0.5, { kind: 'body', at: null });
+  // 아래로 당겼다 놓는다 → 위로 날아간다. 꼭짓점에서 누르면 잡는다
+  const y0 = c.p.y;
+  const ev: string[] = [...c.update(DT, { kind: 'sling', pull: { x: -0.1, y: -0.55 } })];
+  assert.ok(ev.includes('dyno') && c.flight, ev.join());
+  let peak = y0;
+  for (let t = 0; t < 2 && c.flight; t += DT) {
+    const f = c.flight;
+    ev.push(...c.update(DT, f.t >= f.tApex ? holds[4] : null));
+    peak = Math.max(peak, c.p.y);
+  }
+  assert.ok(peak > y0 + 0.5, `${y0.toFixed(2)} → ${peak.toFixed(2)}`);
+  assert.ok(ev.includes('catch'), ev.join());
+  assert.equal(c.status, 'climbing');
 });
 
 test('완등: 꼭대기는 두 손으로 잡아야 한다', () => {

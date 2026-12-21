@@ -47,6 +47,10 @@ interface ThreeGameTestHooks {
   wallScreenPos(x: number, y: number): { x: number; y: number };
   /** 지금 손이 닿는 홀드(뛰어 잡기 말고). 손을 옮기는 중이면 빈 목록. */
   reachable(): { id: number; x: number; y: number; kind: string }[];
+  /** 지금 발이 닿는 홀드 */
+  footReachable(): { id: number; x: number; y: number; kind: string }[];
+  /** 그린 손·발·몸통의 화면 위치: handL · handR · footL · footR · body */
+  limbScreenPos(name: string): { x: number; y: number } | null;
 }
 
 interface Window {

@@ -42,8 +42,17 @@ function ikCandidates(root: Vec2, end: Vec2, a: number, b: number): [Vec2, Vec2]
   ];
 }
 
+/** 눌러 끌 수 있는 곳: 그린 자리(벽 미터) */
+export interface LimbSpots {
+  hands: [Vec2, Vec2];
+  feet: [Vec2, Vec2];
+  body: Vec2;
+}
+
 export class Figure2D {
   private prev: Record<string, Vec2> = {};
+  /** 마지막으로 그린 손·발·몸통 자리(누르기 판정용) */
+  spots: LimbSpots | null = null;
 
   private joint(key: string, root: Vec2, end: Vec2, a: number, b: number, side: number, outW: number, downW: number): Vec2 {
     const [j1, j2] = ikCandidates(root, end, a, b);
@@ -56,8 +65,13 @@ export class Figure2D {
   }
 
   /** ctx는 미터 좌표(y 위쪽)로 맞춰 둔 상태로 부른다. */
-  draw(ctx: CanvasRenderingContext2D, p: Pose, fallen: boolean, _selected: string | null = null, _time = 0): void {
-    const hands = [p.handL, p.handR];
+  draw(ctx: CanvasRenderingContext2D, p: Pose, fallen: boolean, selected: string | null = null, time = 0): void {
+    // 팔이 터질 듯하면 손이 떨린다
+    const tremble = (i: number) => (p.pump > 0 && !p.airborne ? Math.sin(time * 47 + i * 2.1) * 0.012 * p.pump : 0);
+    const hands = [
+      { x: p.handL.x + tremble(0), y: p.handL.y + tremble(1) },
+      { x: p.handR.x + tremble(2), y: p.handR.y + tremble(3) },
+    ];
     const handMid = (p.handL.x + p.handR.x) / 2;
     const tilt = fallen ? 0 : -Math.max(-0.3, Math.min(0.3, (handMid - p.body.x) * 0.3));
     const up = { x: -Math.sin(tilt), y: Math.cos(tilt) };
@@ -96,11 +110,18 @@ export class Figure2D {
     const smears: boolean[] = [];
     for (let i = 0; i < 2; i += 1) {
       const sd = i === 0 ? -1 : 1;
-      let foot = p.feet[i] ?? { x: hips[i].x + sd * 0.16, y: hips[i].y - 0.74 };
-      // 두 발이 한 홀드에 있으면 나란히
+      const mode = p.footMode[i];
+      // 홀드 없는 발: 늘어뜨림 · 옆으로 뻗어 균형(플래깅) · 벽을 밀어 디딤(스미어)
+      const free =
+        mode === 'flag'
+          ? { x: hips[i].x + sd * 0.56, y: hips[i].y - 0.5 }
+          : mode === 'smear'
+            ? { x: hips[i].x + sd * 0.24, y: hips[i].y - 0.62 }
+            : { x: hips[i].x + sd * 0.16, y: hips[i].y - 0.74 };
+      let foot = p.feet[i] ?? free;
       const other = p.feet[1 - i];
       // 두 발이 한 홀드에 있으면 홀드 쪽 발만 딛고, 반대 발은 옆 벽을 밀어 디딘다(스미어)
-      let smear = false;
+      let smear = mode === 'smear' && !p.feet[i];
       if (p.feet[i] && other && Math.hypot(other.x - foot.x, other.y - foot.y) < 0.2) {
         const holdSide = foot.x < pelvisC.x ? -1 : 1;
         if (sd !== holdSide) {
@@ -195,13 +216,19 @@ export class Figure2D {
       for (let i = 0; i < 2; i += 1) {
         const sd = i === 0 ? -1 : 1;
         const calfMid = lerp(knees[i], feet[i], 0.35);
-        const ankle = { x: feet[i].x - sd * (p.feet[i] ? 0.1 : 0.02), y: feet[i].y + (p.feet[i] ? 0.08 : 0.12) };
+        const ankle =
+          p.footMode[i] === 'heel' && p.feet[i]
+            ? { x: feet[i].x + sd * 0.02, y: feet[i].y + 0.06 }
+            : { x: feet[i].x - sd * (p.feet[i] || smears[i] ? 0.1 : 0.02), y: feet[i].y + (p.feet[i] || smears[i] ? 0.08 : 0.12) };
         seg([hips[i], lerp(hips[i], knees[i], 0.5), knees[i]], [0.085, 0.072, 0.058], col(P.pants), col(P.pantsShade));
         seg([knees[i], calfMid, ankle], [0.056, 0.06, 0.04], col(P.pants), col(P.pantsShade));
         // 클라이밍화: 발끝을 홀드에 얹고 발등이 바깥 아래로(늘어뜨리면 발끝이 아래로)
-        const hanging = !p.feet[i];
-        const toe = feet[i];
-        const back = hanging ? { x: -sd * 0.03, y: 0.15 } : { x: -sd * 0.12, y: 0.07 };
+        const hanging = !p.feet[i] && !smears[i];
+        const heelHook = p.footMode[i] === 'heel' && !!p.feet[i];
+        const flag = p.footMode[i] === 'flag' && !p.feet[i];
+        // 뒤꿈치 걸기: 뒤꿈치가 홀드에, 발끝은 바깥 위로. 플래깅: 발끝을 옆으로 쭉
+        const toe = heelHook ? { x: feet[i].x + sd * 0.13, y: feet[i].y + 0.07 } : flag ? { x: feet[i].x + sd * 0.06, y: feet[i].y - 0.03 } : feet[i];
+        const back = heelHook ? { x: -sd * 0.13, y: -0.07 } : flag ? { x: -sd * 0.12, y: 0.04 } : hanging ? { x: -sd * 0.03, y: 0.15 } : { x: -sd * 0.12, y: 0.07 };
         const heel = { x: toe.x + back.x, y: toe.y + back.y };
         seg([heel, lerp(heel, toe, 0.6), toe], [0.04, 0.042, 0.03], col(P.shoe), col(P.shoeShade));
         if (fill) {
@@ -308,5 +335,32 @@ export class Figure2D {
       }
       ctx.restore();
     }
+
+    if (!fallen) {
+      // 손 털기: 흔드는 손 옆에 짧은 선
+      ctx.strokeStyle = 'rgba(43,34,30,0.55)';
+      ctx.lineWidth = 0.014;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 2; i += 1) {
+        if (!p.shake[i]) continue;
+        const h = hands[i];
+        const sd = i === 0 ? -1 : 1;
+        for (const k of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, 0.1, sd > 0 ? -0.6 * k : Math.PI + 0.6 * k, sd > 0 ? 0.1 * k : Math.PI - 0.1 * k, k < 0);
+          ctx.stroke();
+        }
+      }
+    }
+    // 고른 팔다리·몸통 표시
+    const spot = { handL: hands[0], handR: hands[1], footL: feet[0], footR: feet[1], body: at(0.05, 0) }[selected ?? ''];
+    if (spot) {
+      ctx.strokeStyle = '#ff4f9a';
+      ctx.lineWidth = 0.03;
+      ctx.beginPath();
+      ctx.arc(spot.x, spot.y, selected === 'body' ? 0.3 : 0.13 + Math.sin(time * 8) * 0.01, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    this.spots = { hands: [hands[0], hands[1]], feet: [feet[0], feet[1]], body: at(0.05, 0) };
   }
 }

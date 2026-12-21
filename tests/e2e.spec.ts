@@ -86,6 +86,51 @@ test('무한: 홀드를 눌러 오르면 몸이 따라 올라가고 힘이 줄�
   expect(errors).toEqual([]);
 });
 
+/** 화면에서 a를 눌러 b로 끌어 놓는다 */
+async function dragOnCanvas(page: Page, a: { x: number; y: number }, b: { x: number; y: number }): Promise<void> {
+  const pa = await canvasPoint(page, a);
+  const pb = await canvasPoint(page, b);
+  await page.mouse.move(pa.x, pa.y);
+  await page.mouse.down();
+  await page.mouse.move(pb.x, pb.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+test('몸 기술: 발을 끌어 홀드에 올리고, 몸통을 아래로 당겼다 놓으면 뛰어오른다', async ({ page }) => {
+  const errors = watchErrors(page);
+  await open(page);
+  await page.getByRole('button', { name: /^무한 멀리/ }).click();
+  await expect.poll(async () => (await diag(page)).screen).toBe('play');
+  for (let i = 0; i < 2; i += 1) await climbOneHold(page);
+  await settle(page);
+
+  // 발 하나를 떼서(빈 벽에 놓기) 다시 닿는 발 홀드로 끌어 올린다
+  const foot = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footL'));
+  expect(foot).not.toBeNull();
+  const away = await page.evaluate(([x, y]) => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(x, y), [-2.2, (await diag(page)).body!.y - 1.2]);
+  await dragOnCanvas(page, foot!, away);
+  await settle(page);
+  const holds = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.footReachable());
+  expect(holds.length).toBeGreaterThan(0);
+  const target = holds.sort((a, b) => b.y - a.y)[0];
+  const from = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('footL'));
+  const to = await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), target.id);
+  await dragOnCanvas(page, from!, to!);
+  await expect.poll(async () => {
+    const ev = (await diag(page)).events;
+    return (ev.step ?? 0) + (ev.heel ?? 0);
+  }).toBeGreaterThan(0);
+
+  // 몸통을 아래로 당겼다 놓으면 위로 뛴다
+  await settle(page);
+  const body = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos('body'));
+  const y0 = (await diag(page)).body!.y;
+  await dragOnCanvas(page, body!, { x: body!.x, y: body!.y + 90 });
+  await expect.poll(async () => (await diag(page)).events.dyno ?? 0).toBeGreaterThan(0);
+  await expect.poll(async () => (await diag(page)).body!.y, { timeout: 2000 }).toBeGreaterThan(y0 + 0.3);
+  expect(errors).toEqual([]);
+});
+
 test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되고 다음 난이도가 열린다', async ({ page }) => {
   const errors = watchErrors(page);
   await open(page);

@@ -91,7 +91,11 @@ function play(c: Climb, holds: () => readonly Hold[], wall: EndlessWall | null, 
     }
     let tap: Hold | null = null;
     think -= DT;
-    if (think <= 0) {
+    const f = c.flight;
+    if (f?.target && f.t >= f.tApex - 0.02) {
+      // 다이노: 꼭짓점에서 누른다
+      tap = f.target;
+    } else if (think <= 0) {
       tap = botTap(c, holds());
       think = 0.12; // 사람 반응 시간
     }
@@ -107,12 +111,12 @@ export function playEndless(seed: number, seconds: number): BotResult {
   const wall = new EndlessWall(seed);
   wall.ensureUpTo(20);
   const holds = () => wall.holds;
-  return play(new Climb(holds), holds, wall, seconds);
+  return play(new Climb(holds, { autoFeet: true }), holds, wall, seconds);
 }
 
 export function playHolds(holds: readonly Hold[], seconds: number): BotResult {
   const get = () => holds;
-  return play(new Climb(get), get, null, seconds);
+  return play(new Climb(get, { autoFeet: true }), get, null, seconds);
 }
 
 export function playGrade(grade: Grade, seconds = 300): BotResult {

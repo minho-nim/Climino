@@ -1,7 +1,7 @@
 import { WALL } from '../config';
 import type { Pose, Vec2 } from '../logic/climb';
 import type { Hold } from '../logic/wall';
-import { Figure2D } from './figure2d';
+import { Figure2D, type LimbSpots } from './figure2d';
 
 /**
  * 2D 화면: 벽을 정면에서 본 평면 그림(캔버스 2D). 좌표는 벽 미터(y 위쪽).
@@ -55,6 +55,7 @@ export class Wall2D {
   private holds: readonly Hold[] = [];
   private reach: readonly Hold[] = [];
   private dyno: readonly Hold[] = [];
+  private footRings: readonly Hold[] = [];
   private bestY: number | null = null;
   private pose: Pose | null = null;
   private fallen = false;
@@ -95,9 +96,15 @@ export class Wall2D {
     this.holds = holds.slice();
   }
 
-  showRings(reach: readonly Hold[], dyno: readonly Hold[]): void {
+  showRings(reach: readonly Hold[], dyno: readonly Hold[], feet: readonly Hold[] = []): void {
     this.reach = reach.slice();
     this.dyno = dyno.slice();
+    this.footRings = feet.slice();
+  }
+
+  /** 마지막으로 그린 손·발·몸통 자리(벽 미터). 아직 안 그렸으면 null. */
+  get spots(): LimbSpots | null {
+    return this.figure.spots;
   }
 
   setBest(height: number | null, startY: number): void {
@@ -267,6 +274,15 @@ export class Wall2D {
         ctx.arc(X(h.x), Y(h.y), r, 0, Math.PI * 2);
         ctx.stroke();
       }
+    }
+    // 발이 닿는 홀드: 옅은 점 고리
+    ctx.setLineDash([2, 5]);
+    ctx.strokeStyle = 'rgba(36,26,58,0.45)';
+    ctx.lineWidth = Math.max(1.5, 0.022 * s);
+    for (const h of this.footRings) {
+      ctx.beginPath();
+      ctx.arc(X(h.x), Y(h.y), (HOLD_SIZE[h.kind][0] + 0.06) * s, 0, Math.PI * 2);
+      ctx.stroke();
     }
     ctx.setLineDash([]);
 

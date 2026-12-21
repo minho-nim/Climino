@@ -1,12 +1,14 @@
 import { GRADES, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
-import { Climb, type ClimbEvent, type FailReason, type Vec2 } from '../logic/climb';
+import { Climb, type ClimbEvent, type Cmd, type FailReason, type Limb, type Vec2 } from '../logic/climb';
 import { buildGradeRoute, gradeById } from '../logic/grades';
 import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/records';
 import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
 import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
 import { Wall2D } from '../render/Wall2D';
 import { Sfx } from '../ui/Sfx';
+
+const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
 
 type Screen = 'title' | 'grades' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
 
@@ -76,7 +78,21 @@ export class Game {
   private lastShareLink = '';
 
   // 입력
-  private tapQueued: Hold | null = null;
+  /** 이번 프레임부터 하나씩 몸에 보낼 입력(홀드 누르기·명령) */
+  private cmdQueue: (Hold | Cmd)[] = [];
+  /** 등반 중 누른 팔다리·몸통(끌기) */
+  private grip: {
+    id: number;
+    kind: 'limb' | 'body';
+    limb: Limb;
+    px: { x: number; y: number };
+    start: Vec2;
+    bodyStart: Vec2;
+    tap: Hold | null;
+    moved: boolean;
+    target: Hold | null;
+    pull: Vec2 | null;
+  } | null = null;
   private readonly coarse = window.matchMedia('(pointer: coarse)').matches;
 
   // 편집
@@ -163,7 +179,8 @@ export class Game {
     }
     const climb = new Climb(holds);
     this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {} };
-    this.tapQueued = null;
+    this.cmdQueue = [];
+    this.endGrip();
     this.snapCamera = true;
     this.world.syncHolds(holds());
     this.world.setBest(kind === 'endless' ? this.records.endless : null, WALL.startHoldY);
@@ -175,7 +192,7 @@ export class Game {
     this.setScreen('play');
     const tip = this.coarse ? '홀드를 눌러요' : '홀드를 클릭해요';
     const hints: Record<RunKind, string> = {
-      endless: `${tip}. 흰 고리는 손이 닿고, 노란 고리는 몸을 던져 잡아요`,
+      endless: `${tip}. 발은 끌어서 점선 고리에, 몸통을 아래로 당겼다 놓으면 뛰어요`,
       grade: `${grade?.name ?? ''} 홀드만 잡을 수 있어요. 꼭대기(TOP)는 두 손으로!`,
       test: `${tip}. 꼭대기(TOP)를 두 손으로 잡으면 완등`,
       challenge: `${tip}. 친구보다 빨리 꼭대기(TOP)를 두 손으로!`,
@@ -329,7 +346,7 @@ export class Game {
   }
 
   /** 물리는 1/120초 단위로 나눠 돌린다(프레임이 느려도 같은 결과). */
-  private simulate(run: Run, dt: number, tap: Hold | null): ClimbEvent[] {
+  private simulate(run: Run, dt: number, tap: Hold | Cmd | null): ClimbEvent[] {
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const sub = dt / steps;
     const events: ClimbEvent[] = [];
@@ -338,8 +355,7 @@ export class Game {
   }
 
   private stepRun(run: Run, dt: number): void {
-    const tap = this.tapQueued;
-    this.tapQueued = null;
+    const tap = this.cmdQueue.shift() ?? null;
     const events = this.simulate(run, Math.min(dt, 0.1), tap);
     if (run.climb.status === 'climbing') run.elapsedMs += dt * 1000;
     this.handleEvents(run, events);
@@ -374,6 +390,18 @@ export class Game {
       } else if (e === 'dyno') {
         this.sfx.dyno();
         this.world.puff(p.body.x, p.body.y - 0.8, 8);
+        if ((run.counts.dyno ?? 0) <= 2) this.hint('날아올라요! 가장 높이 떴을 때 홀드를 눌러 잡아요', 1.8);
+      } else if (e === 'deadpoint') {
+        this.hint('완벽한 잡기! 힘이 조금 찼어요', 1.4);
+        this.world.puff((p.handL.x + p.handR.x) / 2, (p.handL.y + p.handR.y) / 2, 16, '#ffe08a');
+      } else if (e === 'whiff') {
+        this.softHint('안 닿아요! 홀드 가까이 갔을 때 눌러요');
+      } else if (e === 'step') {
+        this.world.puff(p.feet[0]?.x ?? p.body.x, (p.feet[0]?.y ?? p.body.y - 1) - 0.05, 3);
+      } else if (e === 'heel') {
+        this.softHint('뒤꿈치 걸기! 팔 힘을 덜어 줘요');
+      } else if (e === 'shake') {
+        this.softHint('손을 털며 쉬어요. 다시 잡으려면 손을 홀드로 끌어요');
       } else if (e === 'tooFar') {
         this.sfx.denied();
         this.hint('너무 멀어요. 고리가 있는 홀드만 잡을 수 있어요', 1.6);
@@ -382,11 +410,11 @@ export class Game {
         this.hint(`${run.grade?.name ?? '같은 색'} 홀드만 잡을 수 있어요`, 1.6);
       } else if (e === 'footOnly') {
         this.sfx.denied();
-        this.hint('발 홀드예요. 발이 저절로 디뎌요', 1.6);
+        this.hint('발 홀드예요. 발을 끌어다 놓거나 허리 아래일 때 눌러요', 1.6);
       } else if (e === 'needMatch') {
         this.hint('꼭대기는 두 손으로! 한 번 더 눌러요', 2.2);
       } else if (e === 'footCut') {
-        this.softHint('발이 빠졌어요! 몸이 흔들려요');
+        this.softHint('발이 빠졌어요! 발을 끌어 점선 고리 홀드에 올려요');
       } else if (e === 'slipping') {
         this.softHint('손이 미끄러져요! 큰 홀드로 옮기거나 발을 디뎌요');
       } else if (e === 'slip') {
@@ -423,20 +451,33 @@ export class Game {
   /** 닿는 홀드에 흰 고리, 몸을 던져야 닿는 홀드에 노란 고리. */
   private updateRings(run: Run): void {
     const c = run.climb;
-    if (this.screen !== 'play' || c.status !== 'climbing' || c.flight) {
+    if (this.screen !== 'play' || c.status !== 'climbing') {
       this.world.showRings([], []);
+      return;
+    }
+    if (c.flight) {
+      // 날아가는 중: 잡을 홀드(몸을 당겨 뛰었으면 손이 닿을 만한 홀드)만 표시
+      const b = c.pose.body;
+      const near = c.flight.target
+        ? [c.flight.target]
+        : run.holds().filter((h) => canHand(h) && !h.off && h.y > b.y && Math.hypot(h.x - b.x, h.y - b.y - 0.2) < 1.3);
+      this.world.showRings([], near);
       return;
     }
     const reach: Hold[] = [];
     const dyno: Hold[] = [];
+    const feet: Hold[] = [];
     const body = c.pose.body;
     for (const h of run.holds()) {
-      if (!canHand(h) || Math.abs(h.y - body.y) > 3.5) continue;
+      if (Math.abs(h.y - body.y) > 3.5) continue;
+      if (!h.off && h.y < body.y && c.footPlan(h) !== null && !c.feet.some((f) => f?.id === h.id)) feet.push(h);
+      if (!canHand(h)) continue;
       const plan = c.plan(h);
       if (!plan || 'deny' in plan) continue;
+      if (plan.dyno && h.y < body.y) continue;
       (plan.dyno ? dyno : reach).push(h);
     }
-    this.world.showRings(reach, dyno);
+    this.world.showRings(reach, dyno, feet);
   }
 
   // ───────────── 입력 ─────────────
@@ -471,13 +512,23 @@ export class Game {
         // 잡을 수 있는 홀드를 먼저 찾고, 없으면 가까운 홀드(다른 색·발 홀드 알림용)
         const holds = this.run.holds();
         const near = nearestHold(holds, p.x, p.y, 0.6, canHand) ?? nearestHold(holds, p.x, p.y, 0.45);
-        if (near) this.tapQueued = near;
+        const pick = this.pickLimb(this.run.climb, p);
+        if (pick) {
+          // 손·발·몸통을 눌렀다: 끌면 옮기고, 그냥 떼면 홀드 누르기
+          c.setPointerCapture(e.pointerId);
+          const body = this.run.climb.pose.body;
+          this.grip = { id: e.pointerId, kind: pick.kind, limb: pick.limb, px: { x: e.clientX, y: e.clientY }, start: p, bodyStart: { x: body.x, y: body.y }, tap: near, moved: false, target: null, pull: null };
+          this.world.selected = pick.kind === 'body' ? 'body' : LIMB_NAMES[pick.limb];
+          return;
+        }
+        if (near) this.cmdQueue.push(near);
       } else if (this.screen === 'edit') {
         c.setPointerCapture(e.pointerId);
         this.drag = { id: e.pointerId, startY: e.clientY, lastY: e.clientY, moved: false };
       }
     });
     c.addEventListener('pointermove', (e) => {
+      if (this.grip && this.grip.id === e.pointerId) this.moveGrip(e);
       if (this.drag && this.drag.id === e.pointerId) {
         const dy = e.clientY - this.drag.lastY;
         if (Math.abs(e.clientY - this.drag.startY) > 10) this.drag.moved = true;
@@ -488,6 +539,7 @@ export class Game {
       }
     });
     const end = (e: PointerEvent) => {
+      if (this.grip && this.grip.id === e.pointerId) this.releaseGrip(e.type === 'pointerup');
       if (this.drag && this.drag.id === e.pointerId) {
         if (!this.drag.moved && e.type === 'pointerup') {
           const rect = c.getBoundingClientRect();
@@ -503,6 +555,88 @@ export class Game {
       e.preventDefault();
       this.editY = Math.max(3, Math.min(ROUTE.maxHeight, this.editY - e.deltaY * 0.01));
     }, { passive: false });
+  }
+
+  /** 누른 곳에서 가장 가까운 손·발(없으면 몸통). 날거나 떨어지는 중에는 없음. */
+  private pickLimb(climb: Climb, p: Vec2): { kind: 'limb' | 'body'; limb: Limb } | null {
+    const spots = this.world.spots;
+    if (!spots || climb.status !== 'climbing' || climb.flight) return null;
+    const r = Math.max(0.2, 26 * this.worldPerPixel());
+    let best: Limb | null = null;
+    let bestD = r;
+    const list: [Limb, Vec2][] = [[0, spots.hands[0]], [1, spots.hands[1]], [2, spots.feet[0]], [3, spots.feet[1]]];
+    for (const [limb, at] of list) {
+      const d = Math.hypot(at.x - p.x, at.y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = limb;
+      }
+    }
+    if (best !== null) return { kind: 'limb', limb: best };
+    if (Math.hypot(spots.body.x - p.x, spots.body.y - p.y) < Math.max(0.32, 34 * this.worldPerPixel())) return { kind: 'body', limb: 0 };
+    return null;
+  }
+
+  private moveGrip(e: PointerEvent): void {
+    const g = this.grip;
+    const run = this.run;
+    if (!g || !run || this.screen !== 'play') return;
+    if (!g.moved && Math.hypot(e.clientX - g.px.x, e.clientY - g.px.y) < 12) return;
+    g.moved = true;
+    const rect = this.canvas.getBoundingClientRect();
+    const p = this.world.pointOnWall(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    if (!p) return;
+    if (g.kind === 'limb') {
+      const spots = this.world.spots;
+      const from = g.limb < 2 ? spots?.hands[g.limb as 0 | 1] : spots?.feet[(g.limb - 2) as 0 | 1];
+      const holds = run.holds();
+      // 손은 손 홀드에만, 발은 어느 홀드에나(같은 색만)
+      g.target = g.limb < 2 ? nearestHold(holds, p.x, p.y, 0.45, (h) => canHand(h) && !h.off) : nearestHold(holds, p.x, p.y, 0.45, (h) => !h.off);
+      this.world.drag = { from: from ?? p, to: p, kind: 'limb', target: g.target };
+      return;
+    }
+    const d = { x: p.x - g.start.x, y: p.y - g.start.y };
+    if (d.y < -0.22) {
+      // 아래로 당기기: 놓으면 반대쪽으로 뛴다. 당기는 동안 몸을 웅크린다
+      g.pull = d;
+      this.world.drag = { from: g.bodyStart, to: { x: g.bodyStart.x + d.x, y: g.bodyStart.y + d.y }, kind: 'charge', target: null };
+      this.queueBody({ x: g.bodyStart.x + d.x * 0.3, y: g.bodyStart.y + Math.max(-0.25, d.y * 0.4) });
+    } else {
+      g.pull = null;
+      const at = { x: g.bodyStart.x + d.x, y: g.bodyStart.y + d.y };
+      this.world.drag = { from: g.bodyStart, to: at, kind: 'body', target: null };
+      this.queueBody(at);
+    }
+  }
+
+  /** 몸통 끌기는 마지막 것만 남긴다 */
+  private queueBody(at: Vec2 | null): void {
+    this.cmdQueue = this.cmdQueue.filter((c) => !('kind' in c && c.kind === 'body' && !('id' in c)));
+    this.cmdQueue.push({ kind: 'body', at });
+  }
+
+  private releaseGrip(up: boolean): void {
+    const g = this.grip;
+    this.endGrip();
+    if (!g || !up || this.screen !== 'play' || !this.run) return;
+    if (!g.moved) {
+      // 그냥 누름: 손이 잡은 홀드면 그 홀드 누르기(두 손 모으기), 몸통이면 힘 빼기
+      if (g.tap) this.cmdQueue.push(g.tap);
+      else if (g.kind === 'body') this.queueBody(null);
+      return;
+    }
+    if (g.kind === 'limb') {
+      this.cmdQueue.push({ kind: 'limb', limb: g.limb, hold: g.target });
+    } else if (g.pull) {
+      this.queueBody(null);
+      this.cmdQueue.push({ kind: 'sling', pull: g.pull });
+    }
+  }
+
+  private endGrip(): void {
+    this.grip = null;
+    this.world.drag = null;
+    this.world.selected = null;
   }
 
   private worldPerPixel(): number {
@@ -712,6 +846,20 @@ export class Game {
         return this.world.toScreen(h.x, h.y);
       },
       wallScreenPos: (x: number, y: number) => this.world.toScreen(x, y),
+      limbScreenPos: (name: string) => {
+        const sp = this.world.spots;
+        if (!sp) return null;
+        const at = { handL: sp.hands[0], handR: sp.hands[1], footL: sp.feet[0], footR: sp.feet[1], body: sp.body }[name];
+        return at ? this.world.toScreen(at.x, at.y) : null;
+      },
+      footReachable: () => {
+        const run = this.run;
+        if (!run) return [];
+        return run
+          .holds()
+          .filter((h) => !h.off && run.climb.footPlan(h) !== null)
+          .map(({ id, x, y, kind }) => ({ id, x, y, kind }));
+      },
       reachable: () => {
         const run = this.run;
         if (!run || run.climb.busy) return [];
