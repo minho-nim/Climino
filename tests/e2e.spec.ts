@@ -192,7 +192,7 @@ test('몸 기술(고급 모드): 발을 끌어 홀드에 올리고, 몸통을 �
   expect(errors).toEqual([]);
 });
 
-test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡고(조금 비껴도 붙음), 떼도 잡은 채다', async ({ page, isMobile }) => {
+test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡고(조금 비껴도 붙음), 잡으면 더 밀거나 떼도 잡은 채다', async ({ page, isMobile }) => {
   test.skip(!isMobile, '조종판은 터치 화면에서만');
   const errors = watchErrors(page);
   await open(page);
@@ -221,6 +221,12 @@ test('휴대폰 조종판: 아래 판을 밀면 그 손이 뻗어 홀드를 잡�
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t, id: 1 }] });
   }
   await expect.poll(async () => (await diag(page)).events.grab ?? 0, { timeout: 3000 }).toBeGreaterThan(grabs);
+  // 잡으면 고정: 손가락을 더 밀어도 그 홀드를 놓지 않는다
+  for (let i = 1; i <= 4; i += 1) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: end.x + 10 * i, y: end.y - 25 * i, id: 1 }] });
+  }
+  await page.waitForTimeout(400);
+  expect((await diag(page)).hands).toBe(2);
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await page.waitForTimeout(400);
   const d = await diag(page);

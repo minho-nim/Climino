@@ -24,8 +24,8 @@ const PATH_AHEAD = 1.6;
  */
 type Ctl =
   /** 아래쪽 조종판: 손가락을 민 만큼 손이 뻗는다(트랙패드처럼). 떼도 잡은 손은 그대로 */
-  | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null }
-  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null; target?: Hold | null }
+  | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null; reached?: boolean; locked?: boolean }
+  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null; target?: Hold | null; reached?: boolean; locked?: boolean }
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
 
@@ -784,6 +784,11 @@ export class Game {
         return;
       }
       const hand = g.limb as 0 | 1;
+      // 잡으면 그대로 고정: 이 손가락으로 더 밀어도 떼지 않는다(떼고 다시 눌러야 다시 뻗음)
+      if (g.locked || this.justGrabbed(g, climb.hands[hand] !== null)) {
+        this.world.drag = null;
+        return;
+      }
       // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
       const snap = this.snapAim(run, hand, g.anchor, at, 0.5);
       g.target = snap;
@@ -811,6 +816,10 @@ export class Game {
       } else {
         // 손 뻗기: 잡은 손이면 떼고(다른 손이 버틸 때) 손가락을 따라간다
         g.bodyStart = null;
+        if (g.locked || this.justGrabbed(g, climb.hands[g.hand] !== null)) {
+          this.world.drag = null;
+          return;
+        }
         const start = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
         const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25);
         g.target = snap;
@@ -839,6 +848,13 @@ export class Game {
       this.world.drag = { from: g.bodyStart, to: at, kind: 'body', target: null };
       this.queue({ kind: 'body', at });
     }
+  }
+
+  /** 이 손가락으로 뻗은 손이 (한 번 홀드에서 떨어졌다가) 홀드를 잡았으면 고정(locked)한다 */
+  private justGrabbed(g: { reached?: boolean; locked?: boolean }, holding: boolean): boolean {
+    if (!holding) g.reached = true;
+    else if (g.reached) g.locked = true;
+    return !!g.locked;
   }
 
   /** 조준 보정: at에서 radius 안의, 그 손이 닿는 홀드(합손할 홀드 포함) 중 가장 가까운 것 */
