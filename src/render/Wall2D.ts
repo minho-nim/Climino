@@ -46,6 +46,8 @@ export interface DragMark {
   kind: 'limb' | 'body' | 'charge';
   /** 놓으면 잡을 홀드 */
   target: Hold | null;
+  /** 손가락이 가리킨 곳(보정 전). 홀드 커서가 여기서 홀드로 끌리는 선을 그린다 */
+  aim?: Vec2;
 }
 
 export class Wall2D {
@@ -323,12 +325,16 @@ export class Wall2D {
       ctx.beginPath();
       ctx.arc(X(d.to.x), Y(d.to.y), Math.max(6, 0.08 * s), 0, Math.PI * 2);
       ctx.fill();
-      if (d.target) {
-        ctx.strokeStyle = C.pink;
-        ctx.lineWidth = Math.max(3, 0.04 * s);
+      if (d.target) this.drawHoldCursor(d.aim ?? d.to, d.target, X, Y);
+      else if (d.kind === 'limb') {
+        // 잡을 홀드가 없음: 빈 원으로 "여긴 빈 벽"을 알린다
+        ctx.strokeStyle = 'rgba(42,31,61,0.45)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 5]);
         ctx.beginPath();
-        ctx.arc(X(d.target.x), Y(d.target.y), (HOLD_SIZE[d.target.kind][0] + 0.12) * s, 0, Math.PI * 2);
+        ctx.arc(X(d.to.x), Y(d.to.y), Math.max(14, 0.22 * s), 0, Math.PI * 2);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
       if (d.kind === 'charge') {
         // 놓으면 날아갈 쪽
@@ -377,6 +383,54 @@ export class Wall2D {
     return second && y >= second.y - 5 ? col + 2 : col;
   }
 
+
+  /** 홀드 커서: 놓으면 잡을 홀드를 조준경처럼 표시하고, 조준점에서 그 홀드로 끌려가는 선(보정)을 그린다 */
+  private drawHoldCursor(aim: Vec2, h: Hold, X: (x: number) => number, Y: (y: number) => number): void {
+    const { ctx } = this;
+    const s = this.scale;
+    const hx = X(h.x);
+    const hy = Y(h.y);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 8);
+    const r = (HOLD_SIZE[h.kind][0] + 0.1) * s + 3 + pulse * 3;
+    // 보정선: 조준점이 홀드에서 벗어나 있으면 홀드 쪽으로 끌리는 모습
+    const dx = hx - X(aim.x);
+    const dy = hy - Y(aim.y);
+    if (Math.hypot(dx, dy) > r * 0.6) {
+      ctx.strokeStyle = 'rgba(233,79,130,0.7)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(X(aim.x), Y(aim.y));
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(X(aim.x), Y(aim.y), 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // 은은한 채움 + 고리
+    ctx.fillStyle = `rgba(233,79,130,${0.12 + pulse * 0.1})`;
+    ctx.beginPath();
+    ctx.arc(hx, hy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = C.pink;
+    ctx.lineWidth = Math.max(3, 0.035 * s);
+    ctx.beginPath();
+    ctx.arc(hx, hy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    // 네 귀퉁이 꺾쇠(조준경)
+    const k = r + 6 + (1 - pulse) * 4;
+    const L = Math.max(7, r * 0.45);
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+      ctx.beginPath();
+      ctx.moveTo(hx + sx * k, hy + sy * (k - L));
+      ctx.lineTo(hx + sx * k, hy + sy * k);
+      ctx.lineTo(hx + sx * (k - L), hy + sy * k);
+      ctx.stroke();
+    }
+  }
   private drawPads(): void {
     const ctx = this.ctx;
     const labels = ['왼손', '오른손', '왼발', '오른발'];

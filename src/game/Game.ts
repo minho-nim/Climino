@@ -790,12 +790,12 @@ export class Game {
         return;
       }
       // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
-      const snap = this.snapAim(run, hand, g.anchor, at, 0.5);
+      const snap = this.snapAim(run, hand, g.anchor, at, 0.5, g.target);
       g.target = snap;
       const goal = snap ? { x: snap.x, y: snap.y } : at;
       this.queue({ kind: 'reach', hand, at: goal });
       const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
-      this.world.drag = { from, to: goal, kind: 'limb', target: snap };
+      this.world.drag = { from, to: goal, kind: 'limb', target: snap, aim: at };
       return;
     }
     const p = this.world.pointOnWall(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
@@ -821,12 +821,12 @@ export class Game {
           return;
         }
         const start = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
-        const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25);
+        const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25, g.target ?? null);
         g.target = snap;
         const goal = snap ? { x: snap.x, y: snap.y } : p;
         this.queue({ kind: 'reach', hand: g.hand, at: goal });
         const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
-        this.world.drag = { from, to: goal, kind: 'limb', target: snap };
+        this.world.drag = { from, to: goal, kind: 'limb', target: snap, aim: p };
       }
       return;
     }
@@ -858,7 +858,7 @@ export class Game {
   }
 
   /** 조준 보정: at에서 radius 안의, 그 손이 닿는 홀드(합손할 홀드 포함) 중 가장 가까운 것 */
-  private snapAim(run: Run, hand: 0 | 1, from: Vec2, at: Vec2, radius: number): Hold | null {
+  private snapAim(run: Run, hand: 0 | 1, from: Vec2, at: Vec2, radius: number, prev: Hold | null = null): Hold | null {
     const c = run.climb;
     const other = c.hands[hand === 0 ? 1 : 0];
     const own = c.hands[hand];
@@ -888,9 +888,15 @@ export class Game {
     if (first) return first;
     // 2) 아니면 민 곳 가까이의 닿는 홀드로 붙는다(합손할 홀드·지금 잡은 홀드 포함)
     // 합손은 그 홀드를 바로 가리킬 때만(밀기 시작할 때 옆 손 홀드로 끌려가지 않게)
-    return nearestHold(run.holds(), at.x, at.y, radius, (h) =>
+    const near = nearestHold(run.holds(), at.x, at.y, radius, (h) =>
       h.id === other?.id ? Math.hypot(h.x - at.x, h.y - at.y) < 0.22 : h.id === own?.id || ok(h),
     );
+    // 커서가 홀드 사이에서 떨리지 않게: 방금 가리키던 홀드가 아직 가까우면 그대로 둔다
+    if (prev && prev !== near && prev.id !== other?.id && (prev.id === own?.id || ok(prev))) {
+      const dp = Math.hypot(prev.x - at.x, prev.y - at.y);
+      if (dp < radius * 1.25 && (!near || dp < Math.hypot(near.x - at.x, near.y - at.y) + 0.1)) return prev;
+    }
+    return near;
   }
 
   /** 명령을 줄에 넣는다. 몸통 끌기·손 뻗기는 같은 것의 마지막 것만 남긴다. */
