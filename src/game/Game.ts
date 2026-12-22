@@ -1,4 +1,4 @@
-import { GRADES, ROUTE, WALL, type Grade } from '../config';
+import { GRADES, PHYS, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
 import { Climb, type ClimbEvent, type Cmd, type FailReason, type Limb, type StaminaWhy, type Vec2 } from '../logic/climb';
 import { buildGradeRoute, gradeById } from '../logic/grades';
@@ -24,8 +24,8 @@ const PATH_AHEAD = 1.6;
  */
 type Ctl =
   /** 아래쪽 조종판: 손가락을 민 만큼 손이 뻗는다(트랙패드처럼). 떼도 잡은 손은 그대로 */
-  | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null; reached?: boolean; locked?: boolean }
-  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null; target?: Hold | null; reached?: boolean; locked?: boolean }
+  | { kind: 'pad'; limb: Limb; px: Vec2; moved: boolean; anchor: Vec2; target: Hold | null; reached?: boolean; locked?: boolean; dyno?: boolean }
+  | { kind: 'hand'; hand: 0 | 1; thumb: boolean; touch: boolean; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2 | null; target?: Hold | null; reached?: boolean; locked?: boolean; dyno?: boolean }
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
 
@@ -52,7 +52,17 @@ interface Run {
   fallenFor: number;
   /** 이번 판에 일어난 일 횟수(시험·진단용) */
   counts: Partial<Record<ClimbEvent, number>>;
+  /** 루트 읽기: 출발 전에 카메라가 꼭대기까지 훑고 내려온다(지난 시간, 꼭대기 높이). 시계는 멈춤 */
+  preview: { t: number; topY: number } | null;
+  /** 노란 점선(뛰어 잡기) 홀드 알림을 이번 판에 보여 줬는지 */
+  dynoHinted: boolean;
 }
+
+/** 루트 읽기 길이(초): 잠깐 멈춤 → 꼭대기로 → 머묾 → 내려옴 */
+const PREVIEW = { hold: 0.4, up: 1.8, top: 0.7, down: 1.0 };
+const PREVIEW_DUR = PREVIEW.hold + PREVIEW.up + PREVIEW.top + PREVIEW.down;
+/** 날아가는 중 헛손질한 뒤 다시 누를 수 있기까지(초): 마구 눌러 잡지 않게 */
+const WHIFF_LOCK = 0.25;
 
 const FAIL_TEXT: Record<Exclude<FailReason, null>, string> = {
   stamina: '힘이 다 빠졌어요',
@@ -126,6 +136,8 @@ export class Game {
   private pendingStart: [RunKind, Grade | null, Route | null] | null = null;
   /** 손가락을 뗀 뒤에도 노린 홀드까지 손이 마저 가는 남은 시간(초). 못 잡으면 그만 뻗는다 */
   private lateGrab: [number, number] = [0, 0];
+  /** 헛손질 뒤 잠깐 못 누르는 남은 시간(초) */
+  private whiffLock = 0;
   /** 다시보기 GIF용 장면 모으기, 끝난 뒤 조금 더 담는 시간, 만든 GIF 주소 */
   private readonly replay = new Replay();
   private replayTail = 0;
@@ -243,7 +255,7 @@ export class Game {
     }
     // 기본은 발이 저절로 디딘다. 고급 모드에서만 발을 직접 놓는다
     const climb = new Climb(holds, { autoFeet: !this.settings().advanced });
-    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {} };
+    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {}, preview: null, dynoHinted: false };
     this.cmdQueue = [];
     this.endGrip();
     this.snapCamera = true;
@@ -262,7 +274,9 @@ export class Game {
     $('[data-howto="feet"]').textContent = advanced ? '발도 끌어서 디뎌요.' : '발은 저절로 따라와요.';
     const note = $('#howto-advanced');
     note.hidden = false;
-    note.textContent = advanced ? '고급 모드: 몸통을 아래로 당겼다 놓으면 뛰어요.' : '고급 모드를 켜면 발도 직접 놓아요.';
+    note.textContent = advanced
+      ? '노란 점선 홀드는 밀고 놓으면 뛰어요. 몸통을 아래로 당겼다 놓아도 뛰어요.'
+      : '노란 점선 홀드는 밀고 놓으면 뛰어요. 날아가다 고리가 맞을 때 눌러 잡아요.';
     $('#howto-start').textContent = this.pendingStart ? '시작하기' : '알겠어요';
     $('#howto-back').hidden = !this.pendingStart;
     this.setScreen('howto');
@@ -277,7 +291,7 @@ export class Game {
     else this.showTitle();
   }
 
-  private startPlay(kind: RunKind, grade: Grade | null, route: Route | null): void {
+  private startPlay(kind: RunKind, grade: Grade | null, route: Route | null, read = true): void {
     if (!this.settings().howtoSeen) {
       // 처음 한 번은 시작 전에 플레이 방법부터
       this.pendingStart = [kind, grade, route];
@@ -286,19 +300,54 @@ export class Game {
     }
     this.beginRun(kind, grade, route);
     this.setScreen('play');
-    // 조작은 플레이 방법 화면에서 알려 주고, 여기서는 이 판의 규칙만 짧게
+    const run = this.run!;
+    // 루트 읽기: 정해진 루트(도전·만들기)는 출발 전에 꼭대기까지 훑어본다. 다시 하기는 건너뜀
+    if (read && kind !== 'endless' && !this.reducedMotion) {
+      const topY = Math.max(...run.holds().filter((h) => !h.off).map((h) => h.y));
+      run.preview = { t: 0, topY };
+      this.hint('루트 읽기 · 쉼 자리와 노란 점선을 찾아요 · 누르면 시작', PREVIEW_DUR);
+      return;
+    }
+    this.ruleHint(run);
+  }
+
+  /** 이 판의 규칙만 짧게(조작은 플레이 방법 화면에서 알려 줌) */
+  private ruleHint(run: Run): void {
     const hints: Record<RunKind, string> = {
       endless: '',
-      grade: `${grade?.name ?? ''} 홀드만 · TOP은 두 손으로`,
+      grade: `${run.grade?.name ?? ''} 홀드만 · TOP은 두 손으로`,
       test: 'TOP을 두 손으로 잡으면 완등',
       challenge: '친구보다 빨리 TOP을 두 손으로',
     };
-    if (hints[kind]) this.hint(hints[kind], 2.5);
+    if (hints[run.kind]) this.hint(hints[run.kind], 2.5);
+    else this.hint('', 0);
+  }
+
+  /** 루트 읽기를 끝내고 출발(시계가 간다) */
+  private endPreview(run: Run): void {
+    if (!run.preview) return;
+    run.preview = null;
+    this.ruleHint(run);
+  }
+
+  /** 루트 읽기 중 카메라가 볼 높이 */
+  private previewY(run: Run): number {
+    const p = run.preview!;
+    const base = run.climb.pose.body.y;
+    const top = Math.max(base, p.topY - 1.4);
+    const ease = (k: number) => k * k * (3 - 2 * k);
+    let t = p.t - PREVIEW.hold;
+    if (t < 0) return base;
+    if (t < PREVIEW.up) return base + (top - base) * ease(t / PREVIEW.up);
+    t -= PREVIEW.up;
+    if (t < PREVIEW.top) return top;
+    t -= PREVIEW.top;
+    return top + (base - top) * ease(Math.min(1, t / PREVIEW.down));
   }
 
   private retry(): void {
     if (!this.run) return;
-    this.startPlay(this.run.kind, this.run.grade, this.run.route);
+    this.startPlay(this.run.kind, this.run.grade, this.run.route, false);
   }
 
   private finishFall(): void {
@@ -434,7 +483,7 @@ export class Game {
       focus = { x: 0, y: this.editY };
       this.world.showRings([], []);
     } else if (run) {
-      focus = run.climb.pose.body;
+      focus = run.preview && this.screen === 'play' ? { x: 0, y: this.previewY(run) } : run.climb.pose.body;
       this.world.setClimber(run.climb.pose, run.climb.status === 'fallen');
       this.updateRings(run);
     }
@@ -449,7 +498,7 @@ export class Game {
     this.world.pads = pads;
     if (padH !== this.world.padH) $('#hud').style.setProperty('--pad-h', `${padH}px`);
     this.world.padH = padH;
-    this.world.update(dt, focus, this.snapCamera, this.reducedMotion);
+    this.world.update(dt, focus, this.snapCamera || !!(run?.preview && this.screen === 'play'), this.reducedMotion);
     // 다시보기: 오르는 동안과 떨어지거나 꼭대기에 닿은 뒤 1.5초까지 모은다(조종판·알림 줄은 빼고)
     if (run && this.screen === 'play') this.replayTail = 1.5;
     if (run && (this.screen === 'play' || ((this.screen === 'over' || this.screen === 'clear') && this.replayTail > 0))) {
@@ -471,6 +520,15 @@ export class Game {
   }
 
   private stepRun(run: Run, dt: number): void {
+    if (run.preview) {
+      // 루트 읽기: 몸은 제자리에서 자리 잡고, 시계는 가지 않는다
+      run.preview.t += dt;
+      this.simulate(run, Math.min(dt, 0.1), null);
+      if (run.preview.t >= PREVIEW_DUR) this.endPreview(run);
+      this.updateHud(run);
+      return;
+    }
+    this.whiffLock = Math.max(0, this.whiffLock - dt);
     for (const hand of [0, 1] as const) {
       if (this.lateGrab[hand] <= 0) continue;
       this.lateGrab[hand] = run.climb.hands[hand] || this.handBusy(hand) ? 0 : this.lateGrab[hand] - dt;
@@ -517,12 +575,14 @@ export class Game {
       } else if (e === 'dyno') {
         this.sfx.dyno();
         this.world.puff(p.body.x, p.body.y - 0.8, 8);
-        if ((run.counts.dyno ?? 0) <= 2) this.hint('날아올라요! 꼭대기에서 손을 뻗어요', 1.8);
+        if ((run.counts.dyno ?? 0) <= 2) this.hint(run.climb.flight?.target ? '날아올라요! 고리가 홀드에 맞을 때 눌러요' : '날아올라요! 꼭대기에서 손을 뻗어요', 1.8);
       } else if (e === 'deadpoint') {
         this.hint('완벽한 잡기! 힘이 조금 찼어요', 1.4);
         this.world.puff((p.handL.x + p.handR.x) / 2, (p.handL.y + p.handR.y) / 2, 16, '#ffe08a');
       } else if (e === 'whiff') {
-        this.softHint('안 닿아요! 더 가까이서 뻗어요');
+        this.whiffLock = WHIFF_LOCK;
+        if (run.climb.flight?.target) this.hint('아직 멀어요! 고리가 홀드에 맞을 때 눌러요', 1.2);
+        else this.softHint('안 닿아요! 더 가까이서 뻗어요');
       } else if (e === 'step') {
         this.world.puff(p.feet[0]?.x ?? p.body.x, (p.feet[0]?.y ?? p.body.y - 1) - 0.05, 3);
       } else if (e === 'heel') {
@@ -578,6 +638,8 @@ export class Game {
   /** 닿는 홀드에 흰 고리, 몸을 던져야 닿는 홀드에 노란 고리. */
   private updateRings(run: Run): void {
     const c = run.climb;
+    const f = c.flight;
+    this.world.timing = this.screen === 'play' && f?.target ? { target: f.target, toApex: f.tApex - f.t, window: PHYS.deadpoint } : null;
     if (this.screen !== 'play' || c.status !== 'climbing') {
       this.world.showRings([], []);
       return;
@@ -712,6 +774,16 @@ export class Game {
     const run = this.run!;
     const climb = run.climb;
     if (climb.status !== 'climbing') return;
+    if (run.preview) {
+      // 루트 읽기 중 누르면 바로 출발(이 누름은 조작으로 쓰지 않음: 카메라가 아직 위에 있음)
+      this.endPreview(run);
+      return;
+    }
+    if (climb.flight?.target) {
+      // 뛰어 잡기: 날아가는 중 누르면 그 홀드를 잡는다. 꼭짓점(고리가 홀드에 딱 맞을 때)이면 완벽한 잡기
+      if (this.whiffLock <= 0) this.cmdQueue.push({ kind: 'hand', hold: climb.flight.target });
+      return;
+    }
     const px = { x: e.clientX, y: e.clientY };
     const touch = e.pointerType !== 'mouse';
     const rect = this.canvas.getBoundingClientRect();
@@ -793,10 +865,12 @@ export class Game {
       }
       // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
       const snap = this.snapAim(run, hand, g.anchor, at, 0.5, g.target);
+      const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
+      if (!snap && this.aimDyno(run, hand, g, from, at, 0.5)) return;
       g.target = snap;
+      g.dyno = false;
       const goal = snap ? { x: snap.x, y: snap.y } : at;
       this.queue({ kind: 'reach', hand, at: goal });
-      const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
       this.world.drag = { from, to: goal, kind: 'limb', target: snap, aim: at };
       return;
     }
@@ -824,6 +898,8 @@ export class Game {
         }
         const start = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
         const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25, g.target ?? null);
+        if (!snap && this.aimDyno(run, g.hand, g, start, p, g.touch ? 0.4 : 0.25)) return;
+        g.dyno = false;
         g.target = snap;
         const goal = snap ? { x: snap.x, y: snap.y } : p;
         this.queue({ kind: 'reach', hand: g.hand, at: goal });
@@ -850,6 +926,28 @@ export class Game {
       this.world.drag = { from: g.bodyStart, to: at, kind: 'body', target: null };
       this.queue({ kind: 'body', at });
     }
+  }
+
+  /**
+   * 뛰어 잡기 조준: 걸어서는 안 닿는 노란 점선 홀드를 가리키면, 손은 거두고(몸을 웅크림) 놓으면 뛸 홀드로 표시한다.
+   * 가리킨 게 없으면 false(보통 손 뻗기로).
+   */
+  private aimDyno(run: Run, hand: 0 | 1, g: { target?: Hold | null; dyno?: boolean }, from: Vec2, at: Vec2, radius: number): boolean {
+    const c = run.climb;
+    const prev = g.dyno && g.target && c.dynoFor(hand, g.target) ? g.target : null;
+    const near = nearestHold(run.holds(), at.x, at.y, radius + 0.15, (h) => c.dynoFor(hand, h));
+    const pick = prev && (!near || Math.hypot(prev.x - at.x, prev.y - at.y) < radius * 1.25) ? prev : near;
+    if (!pick) return false;
+    if (!run.dynoHinted) {
+      run.dynoHinted = true;
+      this.hint('놓으면 뛰어요! 날아가다 고리가 홀드에 맞을 때 눌러 잡아요', 2.4);
+    }
+    g.target = pick;
+    g.dyno = true;
+    // 빈손은 늘어뜨린다(몸을 끌어올리지 않게). 잡은 손은 그대로 두고 놓을 때 뛴다
+    if (!c.hands[hand]) this.queue({ kind: 'reach', hand, at: null });
+    this.world.drag = { from, to: { x: pick.x, y: pick.y }, kind: 'limb', target: pick, aim: at, dyno: true };
+    return true;
   }
 
   /** 이 손가락으로 뻗은 손이 (한 번 홀드에서 떨어졌다가) 홀드를 잡았으면 고정(locked)한다 */
@@ -924,11 +1022,13 @@ export class Game {
       }
       // 떼도 잡은 손은 그대로. 못 잡았으면 그만 뻗고 늘어뜨린다
       const hand = g.limb as 0 | 1;
-      this.releaseHand(climb, hand, g.target);
+      if (g.dyno && g.target) this.launchDyno(climb, hand, g.target);
+      else this.releaseHand(climb, hand, g.target);
       return;
     }
     if (g.kind === 'hand') {
-      if (!g.bodyStart) this.releaseHand(climb, g.hand, g.target ?? null);
+      if (g.dyno && g.target) this.launchDyno(climb, g.hand, g.target);
+      else if (!g.bodyStart) this.releaseHand(climb, g.hand, g.target ?? null);
       // 몸을 당기던 손가락이 없으면 힘을 뺀다
       if (![...this.ctls.values()].some((c) => c.kind === 'hand' && c.bodyStart)) this.queue({ kind: 'body', at: null });
       return;
@@ -943,6 +1043,16 @@ export class Game {
       this.queue({ kind: 'body', at: null });
       this.cmdQueue.push({ kind: 'sling', pull: g.pull });
     }
+  }
+
+  /** 노란 점선 홀드를 가리키고 뗐을 때: 그 홀드로 몸을 던진다(아직 뛰어야 닿을 때만) */
+  private launchDyno(climb: Climb, hand: 0 | 1, target: Hold): void {
+    if (!climb.dynoFor(hand, target)) {
+      this.releaseHand(climb, hand, null);
+      return;
+    }
+    this.queue({ kind: 'reach', hand, at: null });
+    this.cmdQueue.push({ kind: 'limb', limb: hand, hold: target });
   }
 
   /** 손가락을 뗄 때: 노린 홀드가 있으면 손이 마저 가서 잡고, 없으면 그만 뻗는다 */
@@ -1317,6 +1427,13 @@ export class Game {
         }
         return out;
       },
+      dynoTargets: () => {
+        const run = this.run;
+        if (!run || run.climb.busy) return [];
+        const out: { id: number; x: number; y: number; hand: 0 | 1 }[] = [];
+        for (const h of run.holds()) for (const hand of [0, 1] as const) if (run.climb.dynoFor(hand, h)) out.push({ id: h.id, x: h.x, y: h.y, hand });
+        return out;
+      },
     };
   }
 
@@ -1335,6 +1452,8 @@ export class Game {
       speed: c?.speed ?? 0,
       airborne: c?.pose.airborne ?? false,
       busy: c?.busy ?? false,
+      preview: !!this.run?.preview,
+      toApex: c?.flight ? c.flight.tApex - c.flight.t : null,
       feet: c ? c.feet.filter(Boolean).length : 0,
       hands: c ? c.hands.filter(Boolean).length : 0,
       autoFeet: c?.autoFeet ?? true,

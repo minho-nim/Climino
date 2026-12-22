@@ -58,6 +58,7 @@ export function buildGradeRoute(grade: Grade): Hold[] {
       dynoAt.shift();
       // 뛰기 전 홀드는 큰 홀드 + 발 홀드: 두 손 모아 쉬고 힘을 채운 뒤 뛸 수 있게
       last.kind = 'jug';
+      last.rest = true;
       addRestFoot(last);
     }
     let gap = dyno ? 1.85 + rng() * 0.25 : grade.gapMin + rng() * (grade.gapMax - grade.gapMin);
@@ -79,6 +80,7 @@ export function buildGradeRoute(grade: Grade): Hold[] {
     const kind: HoldKind = isTop ? 'top' : dyno || rest ? 'jug' : rng() < grade.crimp ? 'crimp' : 'jug';
     last = push(x, isTop ? topY : y, kind, { spine: true });
     if (rest) {
+      last.rest = true;
       lastRestY = y;
       addRestFoot(last);
     }

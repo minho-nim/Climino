@@ -16,6 +16,8 @@ export interface Hold {
   color?: string;
   /** 다른 루트 홀드: 보이기만 하고 잡거나 디딜 수 없다. */
   off?: boolean;
+  /** 쉬는 자리: 두 손 모아 쉴 큰 홀드(아래에 발 홀드가 있음). 화면에 '쉼'으로 표시 */
+  rest?: boolean;
 }
 
 /** 손으로 잡을 수 있는 홀드인지. */

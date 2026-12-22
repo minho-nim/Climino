@@ -754,7 +754,19 @@ export class Climb {
     this.moving = null;
     this.footMoving = null;
     this.bodyTarget = null;
+    // 뻗던 손은 거둔다: 잡는 건 날아가는 중 누를 때(타이밍)
+    this.aim = [null, null];
+    this.freeHand = [null, null];
     this.flight = { t: 0, tApex, target, launchY: this.p.y };
+  }
+
+  /** 남은 손에서 손 hand로 target까지 뛰어야만 닿는가(걸어서는 안 닿고 뛰면 닿음). 아래 홀드로는 뛰지 않는다 */
+  dynoFor(hand: 0 | 1, target: Hold): boolean {
+    if (this.status !== 'climbing' || this.flight || target.off || !canHand(target) || target.y < this.p.y) return false;
+    const stay = this.hands[hand === 0 ? 1 : 0];
+    if (!stay || stay.id === target.id) return false;
+    const d = reachDistance(stay, target, hand);
+    return d > PHYS.staticReach && d <= PHYS.dynoReach;
   }
 
   private flightStep(dt: number, events: ClimbEvent[]): void {

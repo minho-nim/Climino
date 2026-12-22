@@ -35,8 +35,8 @@ async function settle(page: Page): Promise<void> {
   await expect
     .poll(async () => {
       const d = await diag(page);
-      return d.screen !== 'play' || (!d.busy && d.speed < 0.8);
-    }, { intervals: [60], timeout: 4000 })
+      return d.screen !== 'play' || (!d.preview && !d.busy && d.speed < 0.8);
+    }, { intervals: [60], timeout: 6000 })
     .toBe(true);
 }
 
@@ -352,6 +352,17 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
 
   await page.getByRole('button', { name: /하양 VB/ }).click();
   await expect(page.locator('#hud-sub')).toContainText('하양 VB');
+  // 루트 읽기: 출발 전에 카메라가 꼭대기까지 훑는다. 그동안 시계는 멈춰 있고, 다 보면 저절로 출발
+  await expect(page.locator('#hud-hint')).toContainText('루트 읽기');
+  expect((await diag(page)).preview).toBe(true);
+  const startY = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y;
+  // 카메라가 위로 올라가 바닥 쪽이 화면 아래로 내려간다
+  await expect
+    .poll(async () => (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y - startY, { timeout: 3000 })
+    .toBeGreaterThan(80);
+  expect((await diag(page)).elapsedMs).toBe(0);
+  await expect.poll(async () => (await diag(page)).preview, { timeout: 6000 }).toBe(false);
+  await expect(page.locator('#hud-hint')).toContainText('하양 홀드만');
   // 알림은 아래 알림 줄에: 사람(몸통)보다 아래, 조종판보다 위
   await expect(page.locator('#hud-hint')).toHaveClass(/show/);
   await page.waitForTimeout(300);
@@ -405,6 +416,48 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   await page.getByRole('button', { name: '일시정지' }).click();
   await page.locator('#pause-home').click();
   await expect(page.locator('[data-best="challenge"]')).toHaveText('완등 1/8');
+  expect(errors).toEqual([]);
+});
+
+test('기본 모드 뛰어 잡기: 루트 읽기는 누르면 건너뛰고, 노란 점선 홀드로 끌었다 놓으면 뛰며, 꼭짓점에서 누르면 잡는다', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = watchErrors(page);
+  await open(page);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('play-grade-blue'));
+  await expect.poll(async () => (await diag(page)).preview).toBe(true);
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + 200);
+  await expect.poll(async () => (await diag(page)).preview).toBe(false);
+  expect((await diag(page)).events.grab ?? 0).toBe(0);
+
+  // 노란 점선(뛰어야만 닿는) 홀드가 나올 때까지 오른다
+  let targets = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.dynoTargets());
+  for (let i = 0; i < 20 && !targets.length && (await diag(page)).screen === 'play'; i += 1) {
+    await climbOneHold(page);
+    await settle(page);
+    targets = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.dynoTargets());
+  }
+  expect(targets.length).toBeGreaterThan(0);
+  const t = targets[0];
+  const from = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), t.hand === 0 ? 'handL' : 'handR'))!;
+  const to = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), t.id))!;
+  const a = await canvasPoint(page, from);
+  const b = await canvasPoint(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 10 });
+  // 놓기 전에는 뛰지 않는다
+  await page.waitForTimeout(150);
+  expect((await diag(page)).events.dyno ?? 0).toBe(0);
+  await page.mouse.up();
+  await expect.poll(async () => (await diag(page)).toApex, { intervals: [20], timeout: 2000 }).not.toBeNull();
+  // 꼭짓점 바로 앞에서 누른다(누르지 않으면 저절로 잡지 않음)
+  await expect.poll(async () => (await diag(page)).toApex ?? -1, { intervals: [5], timeout: 2000 }).toBeLessThan(0.04);
+  await page.mouse.click(box.x + box.width / 2, box.y + 300);
+  await expect.poll(async () => (await diag(page)).events.catch ?? 0, { timeout: 2000 }).toBe(1);
+  const d = await diag(page);
+  expect(d.events.dyno).toBe(1);
+  expect(d.status).toBe('climbing');
   expect(errors).toEqual([]);
 });
 

@@ -471,3 +471,35 @@ test('자동 발: 한 손으로 천천히 멀리 뻗어도 발이 따라 올라�
     assert.ok(spent <= 9, `시드 ${seed}: 잡을 때까지 힘 ${spent.toFixed(1)} 씀`);
   }
 });
+
+test('뛰어 잡기(기본 조작): 노란 점선 홀드를 가리키고 놓으면 뛰고, 뻗던 손이 저절로 잡지 않는다', () => {
+  const holds: Hold[] = [...START, { id: 2, x: 0.2, y: 4.3, kind: 'jug' }, { id: 3, x: 0.2, y: 1.0, kind: 'jug' }];
+  const c = new Climb(() => holds);
+  for (let t = 0; t < 1; t += DT) c.update(DT, null);
+  // 오른손(1)은 걸어서는 안 닿고 뛰면 닿는다. 아래 홀드로는 뛰지 않는다
+  assert.equal(c.dynoFor(1, holds[2]), true);
+  assert.equal(c.dynoFor(1, holds[3]), false);
+  // 손을 그쪽으로 뻗던 중(조종판)이라도 놓으면 뛴다
+  c.update(DT, { kind: 'reach', hand: 1, at: { x: 0.2, y: 4.3 } });
+  for (let t = 0; t < 0.2; t += DT) c.update(DT, null);
+  c.update(DT, { kind: 'reach', hand: 1, at: null });
+  const ev = c.update(DT, { kind: 'limb', limb: 1, hold: holds[2] });
+  assert.ok(ev.includes('dyno'), ev.join());
+  assert.deepEqual(c.aim, [null, null], '뻗던 손은 거둔다(누를 때 잡음)');
+  // 누르지 않으면 꼭짓점을 지나 떨어진다(저절로 잡지 않음)
+  const evs: string[] = [];
+  for (let t = 0; t < 2 && c.status === 'climbing'; t += DT) evs.push(...c.update(DT, null));
+  assert.equal(c.failReason, 'missed', evs.join());
+});
+
+test('도전 루트: 쉬는 자리(큰 홀드 + 아래 발 홀드)가 3m쯤마다 표시된다', () => {
+  for (const g of GRADES) {
+    const mine = buildGradeRoute(g).filter((h) => !h.off);
+    const rests = mine.filter((h) => h.rest);
+    assert.ok(rests.length >= Math.floor((g.height - WALL.startHoldY) / 3) - 1, `${g.name} 쉬는 자리 ${rests.length}개`);
+    for (const r of rests) {
+      assert.equal(r.kind, 'jug', `${g.name} 쉬는 자리는 큰 홀드`);
+      assert.ok(mine.some((f) => f.kind === 'foot' && r.y - f.y > 1.2 && r.y - f.y < 1.9 && Math.abs(f.x - r.x) < 0.5), `${g.name} ${r.y.toFixed(1)}m 아래 발 홀드`);
+    }
+  }
+});

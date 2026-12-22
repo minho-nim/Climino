@@ -48,6 +48,17 @@ export interface DragMark {
   target: Hold | null;
   /** 손가락이 가리킨 곳(보정 전). 홀드 커서가 여기서 홀드로 끌리는 선을 그린다 */
   aim?: Vec2;
+  /** 놓으면 뛰어 잡는 홀드(노란 커서) */
+  dyno?: boolean;
+}
+
+/** 뛰어 잡기 타이밍: 날아가는 중 잡을 홀드와 꼭짓점까지 남은 시간(음수면 지남) */
+export interface DynoTiming {
+  target: Hold;
+  /** 꼭짓점 시각 − 지금(초) */
+  toApex: number;
+  /** 완벽한 잡기 창(±초) */
+  window: number;
 }
 
 export class Wall2D {
@@ -67,6 +78,7 @@ export class Wall2D {
   private cam = { x: 0, y: 3 };
   private shakeOff = { x: 0, y: 0 };
   drag: DragMark | null = null;
+  timing: DynoTiming | null = null;
   /** 아래쪽 손 조종판 높이(px). 0이면 없음(마우스). 등반가는 조종판 위쪽 가운데에 보인다 */
   padH = 0;
   /** 아래쪽 맨 윗줄(px): 알림 글자 자리. 벽·사람·조종판을 가리지 않게 따로 비워 둔다 */
@@ -325,7 +337,7 @@ export class Wall2D {
       ctx.beginPath();
       ctx.arc(X(d.to.x), Y(d.to.y), Math.max(6, 0.08 * s), 0, Math.PI * 2);
       ctx.fill();
-      if (d.target) this.drawHoldCursor(d.aim ?? d.to, d.target, X, Y);
+      if (d.target) this.drawHoldCursor(d.aim ?? d.to, d.target, X, Y, !!d.dyno);
       else if (d.kind === 'limb') {
         // 잡을 홀드가 없음: 빈 원으로 "여긴 빈 벽"을 알린다
         ctx.strokeStyle = 'rgba(42,31,61,0.45)';
@@ -349,6 +361,8 @@ export class Wall2D {
         ctx.setLineDash([]);
       }
     }
+
+    if (this.timing) this.drawTiming(this.timing, X, Y);
 
     // 분필 가루
     for (const p of this.puffs) {
@@ -385,8 +399,9 @@ export class Wall2D {
 
 
   /** 홀드 커서: 놓으면 잡을 홀드를 조준경처럼 표시하고, 조준점에서 그 홀드로 끌려가는 선(보정)을 그린다 */
-  private drawHoldCursor(aim: Vec2, h: Hold, X: (x: number) => number, Y: (y: number) => number): void {
+  private drawHoldCursor(aim: Vec2, h: Hold, X: (x: number) => number, Y: (y: number) => number, dyno = false): void {
     const { ctx } = this;
+    const ink = dyno ? '#e7a91e' : C.pink;
     const s = this.scale;
     const hx = X(h.x);
     const hy = Y(h.y);
@@ -396,7 +411,7 @@ export class Wall2D {
     const dx = hx - X(aim.x);
     const dy = hy - Y(aim.y);
     if (Math.hypot(dx, dy) > r * 0.6) {
-      ctx.strokeStyle = 'rgba(233,79,130,0.7)';
+      ctx.strokeStyle = dyno ? 'rgba(231,169,30,0.8)' : 'rgba(233,79,130,0.7)';
       ctx.lineWidth = 2;
       ctx.setLineDash([3, 4]);
       ctx.beginPath();
@@ -409,11 +424,11 @@ export class Wall2D {
       ctx.stroke();
     }
     // 은은한 채움 + 고리
-    ctx.fillStyle = `rgba(233,79,130,${0.12 + pulse * 0.1})`;
+    ctx.fillStyle = dyno ? `rgba(231,169,30,${0.14 + pulse * 0.1})` : `rgba(233,79,130,${0.12 + pulse * 0.1})`;
     ctx.beginPath();
     ctx.arc(hx, hy, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = C.pink;
+    ctx.strokeStyle = ink;
     ctx.lineWidth = Math.max(3, 0.035 * s);
     ctx.beginPath();
     ctx.arc(hx, hy, r, 0, Math.PI * 2);
@@ -430,7 +445,33 @@ export class Wall2D {
       ctx.lineTo(hx + sx * (k - L), hy + sy * k);
       ctx.stroke();
     }
+    if (dyno) this.sticker('놓으면 뛰어요', hx, hy - r - Math.max(16, 0.26 * s), '#ffd23f', C.ink);
   }
+
+  /** 뛰어 잡기 타이밍 고리: 꼭짓점에 가까울수록 홀드로 줄어들고, 완벽한 잡기 창이면 초록 + "지금!" */
+  private drawTiming(t: DynoTiming, X: (x: number) => number, Y: (y: number) => number): void {
+    const { ctx } = this;
+    const s = this.scale;
+    const hx = X(t.target.x);
+    const hy = Y(t.target.y);
+    const base = (HOLD_SIZE[t.target.kind][0] + 0.08) * s;
+    const now = Math.abs(t.toApex) <= t.window;
+    ctx.lineWidth = Math.max(3, 0.04 * s);
+    ctx.strokeStyle = now ? '#2fb67c' : '#e7a91e';
+    ctx.beginPath();
+    ctx.arc(hx, hy, base + Math.min(2.2, Math.abs(t.toApex) * 3.2) * s, 0, Math.PI * 2);
+    ctx.stroke();
+    // 목표 고리(여기에 맞으면 꼭짓점)
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(36,26,58,0.6)';
+    ctx.beginPath();
+    ctx.arc(hx, hy, base, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (now) this.sticker('지금!', hx, hy - base - Math.max(16, 0.26 * s), '#2fb67c', C.cream);
+  }
+
   private drawPads(): void {
     const ctx = this.ctx;
     const labels = ['왼손', '오른손', '왼발', '오른발'];
@@ -539,5 +580,7 @@ export class Wall2D {
     ctx.arc(cx, cy, Math.max(1.2, 0.018 * s), 0, Math.PI * 2);
     ctx.fill();
     if (h.kind === 'top') this.sticker('TOP', cx, cy + (ry + 0.22) * s, C.pink, C.cream);
+    // 쉬는 자리: 두 손 모아 팔을 펴고 쉴 곳(루트 읽기에서 미리 찾게)
+    else if (h.rest && !h.off) this.sticker('쉼', cx + (rx + 0.2) * s, cy - (ry + 0.08) * s, '#bfe8f5', C.ink);
   }
 }

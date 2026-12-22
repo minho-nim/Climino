@@ -15,6 +15,10 @@ interface ThreeGameDiagnostics {
   airborne: boolean;
   /** 손을 옮기거나 몸을 던지는 중 */
   busy: boolean;
+  /** 루트 읽기 중(출발 전 카메라가 루트를 훑음) */
+  preview: boolean;
+  /** 날아가는 중이면 꼭짓점까지 남은 시간(초, 지나면 음수), 아니면 null */
+  toApex: number | null;
   /** 디딘 발 수, 잡은 손 수 */
   feet: number;
   hands: number;
@@ -48,6 +52,8 @@ interface ThreeGameTestHooks {
   wallScreenPos(x: number, y: number): { x: number; y: number };
   /** 지금 손이 닿는 홀드(뛰어 잡기 말고). 손을 옮기는 중이면 빈 목록. */
   reachable(): { id: number; x: number; y: number; kind: string; hand: 0 | 1 }[];
+  /** 뛰어야만 닿는 홀드(노란 점선)와 그 손 */
+  dynoTargets(): { id: number; x: number; y: number; hand: 0 | 1 }[];
   /** 잡은 손 홀드 중 가장 높은 곳(m) */
   heldTop(): number;
   /** 지금 발이 닿는 홀드 */
