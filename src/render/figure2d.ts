@@ -116,7 +116,7 @@ export class Figure2D {
         mode === 'flag'
           ? { x: hips[i].x + sd * 0.56, y: hips[i].y - 0.5 }
           : mode === 'smear'
-            ? { x: hips[i].x + sd * 0.24, y: hips[i].y - 0.62 }
+            ? (p.smear?.[i] ?? { x: hips[i].x + sd * 0.24, y: hips[i].y - 0.62 })
             : { x: hips[i].x + sd * 0.16, y: hips[i].y - 0.74 };
       let foot = p.feet[i] ?? free;
       const other = p.feet[1 - i];
@@ -231,6 +231,13 @@ export class Figure2D {
         const back = heelHook ? { x: -sd * 0.13, y: -0.07 } : flag ? { x: -sd * 0.12, y: 0.04 } : hanging ? { x: -sd * 0.03, y: 0.15 } : { x: -sd * 0.12, y: 0.07 };
         const heel = { x: toe.x + back.x, y: toe.y + back.y };
         seg([heel, lerp(heel, toe, 0.6), toe], [0.04, 0.042, 0.03], col(P.shoe), col(P.shoeShade));
+        if (fill && smears[i] && !p.feet[i]) {
+          // 벽을 미는 발: 앞꿈치 고무가 벽에 눌린 자국(발이 벽에 붙어 있음을 보이게)
+          ctx.fillStyle = 'rgba(40,30,25,0.28)';
+          ctx.beginPath();
+          ctx.ellipse(toe.x - sd * 0.02, toe.y - 0.035, 0.05, 0.018, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
         if (fill) {
           // 고무 밑창(아래 가장자리)
           ctx.strokeStyle = P.rand;

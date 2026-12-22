@@ -32,6 +32,8 @@ export interface Pose {
   /** 발 위치(디딘 곳). null이면 홀드에 없음(footMode가 스미어·플래깅·늘어뜨림). */
   feet: [Vec2 | null, Vec2 | null];
   footMode: [FootMode, FootMode];
+  /** 벽을 미는 발(스미어)이 디딘 벽 위 자리. 몸이 움직여도 그 자리에 붙어 있다가 다리가 다 펴지면 옮겨 딛는다 */
+  smear: [Vec2 | null, Vec2 | null];
   /** 손을 털며 쉬는 중 */
   shake: [boolean, boolean];
   /** 팔이 터질 듯함(0~1): 떨림 */
@@ -147,6 +149,9 @@ export class Climb {
   private best = 0;
   private warnedMatch = false;
   private readonly footPos: [Vec2 | null, Vec2 | null] = [null, null];
+  /** 스미어 발이 디딘 벽 자리(물리)와 그려지는 자리(옮겨 디딜 때 부드럽게) */
+  private readonly smearAt: [Vec2 | null, Vec2 | null] = [null, null];
+  private readonly smearPos: [Vec2 | null, Vec2 | null] = [null, null];
 
   constructor(holds: () => readonly Hold[], opts: { autoFeet?: boolean } = {}) {
     this.holds = holds;
@@ -163,6 +168,7 @@ export class Climb {
       handR: v(0, 0),
       feet: [null, null],
       footMode: ['dangle', 'dangle'],
+      smear: [null, null],
       shake: [false, false],
       pump: 0,
       airborne: false,
@@ -363,10 +369,12 @@ export class Climb {
         // 곧 빠질 것 같으면 기다리지 않고 바로 따라 올린다(발이 빠진 채 한 손으로 매달리면 힘이 크게 빠진다)
         const reaching = this.aim[0] !== null || this.aim[1] !== null;
         const strained = reaching && this.feetStrained();
+        // 빈 발(벽을 미는 발)은 디딜 홀드가 닿으면 곧 옮겨 딛는다(정해진 간격보다 자주, 조금 흔들려도)
+        const free = !this.feet[0] || !this.feet[1];
         if (this.footTimer <= 0 || strained) {
-          if (this.footTimer <= 0) this.footTimer = PHYS.footEvery;
+          if (this.footTimer <= 0) this.footTimer = free ? PHYS.footEveryFree : PHYS.footEvery;
           // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리거나 손을 뻗는 중에는 발을 따라 올린다)
-          if (this.speed < 1.2 || this.moving || reaching) this.pickFeet(reaching);
+          if (this.speed < (free ? PHYS.footFreeSpeed : 1.2) || this.moving || reaching) this.pickFeet(reaching);
         }
       }
       this.gripStep(dt, events);
@@ -841,9 +849,22 @@ export class Climb {
         const other = this.feet[i === 0 ? 1 : 0];
         const mode: FootMode = this.flight || !handsOn ? 'dangle' : other ? 'flag' : 'smear';
         this.footMode[i] = this.footMoving?.foot === i ? 'dangle' : mode;
-        if (mode === 'smear' && this.footMoving?.foot !== i) footSupport += PHYS.smearShare;
+        if (mode === 'smear' && this.footMoving?.foot !== i) {
+          // 스미어: 무릎을 굽혀 엉덩이 아래 벽에 발바닥을 붙이고 민다. 몸이 올라가 다리가 다 펴지면 더 높이 옮겨 딛는다
+          const hx = p.x + SIDE[i] * 0.1;
+          const hy = p.y - PHYS.hipY;
+          let s = this.smearAt[i];
+          const sl = s ? Math.hypot(hx - s.x, hy - s.y) : 0;
+          if (!s || sl > PHYS.legLen * 0.95 || sl < 0.3 || s.y > hy - 0.25) {
+            s = v(hx + SIDE[i] * PHYS.smearOut, hy - PHYS.smearDrop);
+            this.smearAt[i] = s;
+          }
+          // 엉덩이 바로 아래일수록 잘 받친다
+          footSupport += PHYS.smearShare * Math.max(0, 1 - Math.abs(hx - s.x) / 0.9);
+        } else this.smearAt[i] = null;
         continue;
       }
+      this.smearAt[i] = null;
       const hx = p.x + SIDE[i] * 0.1;
       const hy = p.y - PHYS.hipY;
       const dx = hx - f.x;
@@ -1189,14 +1210,27 @@ export class Climb {
         continue;
       }
       const f = this.feet[i];
+      const s = this.footMode[i] === 'smear' ? this.smearAt[i] : null;
       if (!f) {
         this.footPos[i] = null;
+        // 스미어 발: 벽 자리에 붙어 있고, 옮겨 디딜 때는 살짝 들었다 놓는다
+        const sp = this.smearPos[i];
+        if (!s) this.smearPos[i] = null;
+        else if (!sp || Math.hypot(s.x - sp.x, s.y - sp.y) < 0.01) this.smearPos[i] = v(s.x, s.y);
+        else {
+          const d = Math.hypot(s.x - sp.x, s.y - sp.y);
+          const step = Math.min(d, dt * 3.2);
+          this.smearPos[i] = v(sp.x + ((s.x - sp.x) / d) * step, sp.y + ((s.y - sp.y) / d) * step + (d > 0.05 ? 0.004 : 0));
+        }
         continue;
       }
-      const cur = this.footPos[i];
+      // 벽을 밀던 발은 그 자리에서 홀드로 옮겨 디딘다(순간이동하지 않게)
+      const cur = this.footPos[i] ?? this.smearPos[i];
+      this.smearPos[i] = null;
       this.footPos[i] = cur ? v(cur.x + (f.x - cur.x) * k, cur.y + (f.y - cur.y) * k) : v(f.x, f.y);
     }
     pose.feet = [this.footPos[0] ? { ...this.footPos[0] } : null, this.footPos[1] ? { ...this.footPos[1] } : null];
+    pose.smear = [this.smearPos[0] ? { ...this.smearPos[0] } : null, this.smearPos[1] ? { ...this.smearPos[1] } : null];
     pose.airborne = this.flight !== null || this.status === 'fallen';
     if (pose.airborne) pose.footMode = ['dangle', 'dangle'];
   }
