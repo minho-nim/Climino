@@ -7,9 +7,9 @@ export const WALL = {
   chunkHeight: 6, // 벽을 만드는 덩어리 높이(추정)
   spineGapMin: 0.65, // 시작 높이에서 등뼈 세로 간격 최소
   spineGapMax: 0.95, // 시작 높이에서 등뼈 세로 간격 최대
-  spineGapGrowth: 0.3, // 어려워질 때 간격이 더 벌어지는 양(120m에서 최대)
+  spineGapGrowth: 0.3, // 어려워질 때 간격이 더 벌어지는 양(hardHeight에서 최대)
   spineShiftMax: 1.0, // 등뼈 가로 이동 최대: √(1.0²+1.25²)=1.60 < 손 닿는 거리 1.7(PHYS.staticReach)
-  hardHeight: 120, // 이 높이에서 난이도 최대(10분 정도, 추정)
+  hardHeight: 66, // 이 높이에서 난이도 최대. 봇 무한 평균이 30m대가 되게(2026-12-22, 120 → 66: 발 스미어가 세져 46m까지 쉬워져서)
   decoysPerChunk: 5, // 곁가지 홀드 수(추정)
   decoyOffsetMax: 2.0, // 곁가지가 등뼈에서 벗어나는 가로 거리 최대(점프 봇이 벽 끝에 갇혀서 줄임)
   crimpChanceStart: 0.1, // 시작 때 작은 홀드 비율
