@@ -745,6 +745,11 @@ h2 {
   color: var(--ink);
 }
 
+/* 일시정지 화면의 홀드 표: 글자는 왼쪽 정렬 */
+#pause-legend .hold-legend {
+  text-align: left;
+}
+
 /* ── 고급 모드 스위치 ── */
 .switch-row {
   display: grid;

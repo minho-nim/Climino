@@ -369,12 +369,10 @@ export class Climb {
         // 곧 빠질 것 같으면 기다리지 않고 바로 따라 올린다(발이 빠진 채 한 손으로 매달리면 힘이 크게 빠진다)
         const reaching = this.aim[0] !== null || this.aim[1] !== null;
         const strained = reaching && this.feetStrained();
-        // 빈 발(벽을 미는 발)은 디딜 홀드가 닿으면 곧 옮겨 딛는다(정해진 간격보다 자주, 조금 흔들려도)
-        const free = !this.feet[0] || !this.feet[1];
         if (this.footTimer <= 0 || strained) {
-          if (this.footTimer <= 0) this.footTimer = free ? PHYS.footEveryFree : PHYS.footEvery;
+          if (this.footTimer <= 0) this.footTimer = PHYS.footEvery;
           // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리거나 손을 뻗는 중에는 발을 따라 올린다)
-          if (this.speed < (free ? PHYS.footFreeSpeed : 1.2) || this.moving || reaching) this.pickFeet(reaching);
+          if (this.speed < 1.2 || this.moving || reaching) this.pickFeet(reaching);
         }
       }
       this.gripStep(dt, events);

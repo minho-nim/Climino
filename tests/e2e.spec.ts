@@ -276,10 +276,10 @@ test('처음 시작하면 플레이 방법이 먼저 뜨고, 시작하기를 누
   await expect(page.locator('#screen-howto')).toContainText('손 뻗기');
   await expect(page.locator('#screen-howto')).toContainText('발은 저절로 따라와요');
   // 홀드 종류 표: 여섯 가지가 벽과 같은 그림으로 그려진다
-  await expect(page.locator('.hold-legend li')).toHaveCount(6);
-  await expect(page.locator('.hold-legend')).toContainText('작은 홀드');
+  await expect(page.locator('#screen-howto .hold-legend li')).toHaveCount(6);
+  await expect(page.locator('#screen-howto .hold-legend')).toContainText('작은 홀드');
   await expect
-    .poll(() => page.evaluate(() => [...document.querySelectorAll<HTMLCanvasElement>('canvas[data-hold]')].every((c) => c.width > 0 && c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data[3] > 0)))
+    .poll(() => page.evaluate(() => [...document.querySelectorAll<HTMLCanvasElement>('#screen-howto canvas[data-hold]')].every((c) => c.width > 0 && c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data[3] > 0)))
     .toBe(true);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
@@ -464,6 +464,44 @@ test('기본 모드 뛰어 잡기: 루트 읽기는 누르면 건너뛰고, 노�
   const d = await diag(page);
   expect(d.events.dyno).toBe(1);
   expect(d.status).toBe('climbing');
+  expect(errors).toEqual([]);
+});
+
+test('게임 중 홀드 설명: 작은 홀드를 처음 겨누면 설명이 뜨고, 일시정지 화면에 홀드 표가 있다', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = watchErrors(page);
+  await open(page);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('play-grade-black'));
+  await expect.poll(async () => (await diag(page)).preview).toBe(true);
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + 200);
+  await expect.poll(async () => (await diag(page)).preview).toBe(false);
+
+  // 작은 홀드가 손에 닿을 때까지 오른다
+  const crimp = async () => {
+    const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
+    return (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable())).find((h) => h.kind === 'crimp' && h.y > held + 0.1);
+  };
+  let c = await crimp();
+  for (let i = 0; i < 12 && !c && (await diag(page)).screen === 'play'; i += 1) {
+    await climbOneHold(page);
+    await settle(page);
+    c = await crimp();
+  }
+  expect(c).toBeTruthy();
+  const from = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), c!.hand === 0 ? 'handL' : 'handR'))!;
+  const to = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), c!.id))!;
+  const a = await canvasPoint(page, from);
+  const b = await canvasPoint(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 8 });
+  await expect(page.locator('#hud-hint')).toContainText('작은 홀드');
+  await page.mouse.up();
+
+  await page.locator('#pause-button').click();
+  await expect(page.locator('#screen-pause .hold-legend li')).toHaveCount(6);
+  await expect(page.locator('#screen-pause')).toContainText('발만 디뎌요');
   expect(errors).toEqual([]);
 });
 

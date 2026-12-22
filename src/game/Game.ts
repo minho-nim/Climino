@@ -29,6 +29,13 @@ type Ctl =
   | { kind: 'foot'; foot: 0 | 1; px: Vec2; moved: boolean; target: Hold | null }
   | { kind: 'body'; px: Vec2; moved: boolean; start: Vec2; bodyStart: Vec2; pull: Vec2 | null };
 
+/** 게임 중 처음 만난 홀드 설명(플레이 방법의 홀드 표와 같은 말) */
+const HOLD_TIPS: Record<'crimp' | 'rest' | 'top', string> = {
+  crimp: '작은 홀드! 손끝만 걸려 힘이 두 배 빨리 줄어요',
+  rest: '쉼 자리! 두 손 모아 팔을 펴고 쉬어요',
+  top: 'TOP! 두 손으로 잡으면 끝이에요',
+};
+
 type Screen = 'title' | 'grades' | 'howto' | 'play' | 'paused' | 'over' | 'clear' | 'edit';
 
 /** 설정: 플레이 방법을 봤는지, 고급 모드(발 직접·몸 당겨 뛰기)인지 */
@@ -56,6 +63,8 @@ interface Run {
   preview: { t: number; topY: number } | null;
   /** 노란 점선(뛰어 잡기) 홀드 알림을 이번 판에 보여 줬는지 */
   dynoHinted: boolean;
+  /** 이번 판에 설명을 띄운 홀드 종류(처음 만날 때 한 번만) */
+  tips: Set<string>;
 }
 
 /** 루트 읽기 길이(초): 잠깐 멈춤 → 꼭대기로 → 머묾 → 내려옴 */
@@ -255,7 +264,7 @@ export class Game {
     }
     // 기본은 발이 저절로 디딘다. 고급 모드에서만 발을 직접 놓는다
     const climb = new Climb(holds, { autoFeet: !this.settings().advanced });
-    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {}, preview: null, dynoHinted: false };
+    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {}, preview: null, dynoHinted: false, tips: new Set() };
     this.cmdQueue = [];
     this.endGrip();
     this.snapCamera = true;
@@ -574,6 +583,7 @@ export class Game {
     for (const e of events) {
       run.counts[e] = (run.counts[e] ?? 0) + 1;
       if (e === 'grab' || e === 'match') {
+        for (const h of run.climb.hands) this.holdTip(h);
         this.sfx.grab();
         this.world.puff(p.handL.x, p.handL.y, 5);
       } else if (e === 'catch') {
@@ -881,6 +891,7 @@ export class Game {
       if (!snap && this.aimDyno(run, hand, g, from, at, 0.5)) return;
       g.target = snap;
       g.dyno = false;
+      this.holdTip(snap);
       const goal = snap ? { x: snap.x, y: snap.y } : at;
       this.queue({ kind: 'reach', hand, at: goal });
       this.world.drag = { from, to: goal, kind: 'limb', target: snap, aim: at };
@@ -913,6 +924,7 @@ export class Game {
         if (!snap && this.aimDyno(run, g.hand, g, start, p, g.touch ? 0.4 : 0.25)) return;
         g.dyno = false;
         g.target = snap;
+        this.holdTip(snap);
         const goal = snap ? { x: snap.x, y: snap.y } : p;
         this.queue({ kind: 'reach', hand: g.hand, at: goal });
         const from = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
@@ -1191,6 +1203,7 @@ export class Game {
   private pause(): void {
     if (this.screen !== 'play') return;
     this.setScreen('paused');
+    this.drawHoldLegend();
     $('#hud').hidden = false;
     $('#resume-button').focus();
   }
@@ -1203,6 +1216,9 @@ export class Game {
   // ───────────── 버튼 ─────────────
 
   private bindUi(): void {
+    // 게임 중에도 홀드 설명을 보게: 플레이 방법의 홀드 표를 일시정지 화면에도
+    const legend = document.querySelector('#screen-howto .hold-legend');
+    if (legend) $('#pause-legend').replaceChildren(legend.cloneNode(true));
     $('[data-mode="challenge"]').addEventListener('click', () => this.showGrades());
     $('[data-mode="endless"]').addEventListener('click', () => this.startPlay('endless', null, null));
     $('[data-mode="create"]').addEventListener('click', () => this.openEditor());
@@ -1357,6 +1373,16 @@ export class Game {
     el.textContent = text;
     el.classList.toggle('show', seconds > 0 && text.length > 0);
     this.hintTimer = seconds;
+  }
+
+  /** 홀드를 처음 겨누거나 잡을 때 그 홀드 설명을 한 번 띄운다(한 판에 종류마다 한 번). */
+  private holdTip(h: Hold | null): void {
+    const run = this.run;
+    if (!h || !run || run.preview || h.off) return;
+    const key = h.kind === 'top' ? 'top' : h.rest ? 'rest' : h.kind === 'crimp' ? 'crimp' : null;
+    if (!key || run.tips.has(key)) return;
+    run.tips.add(key);
+    this.hint(HOLD_TIPS[key], 2.4);
   }
 
   /** 자주 일어나는 일(발 빠짐·미끄러짐) 알림은 가끔만. */
