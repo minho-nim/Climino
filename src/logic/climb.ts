@@ -359,10 +359,14 @@ export class Climb {
       }
       if (this.autoFeet) {
         this.footTimer -= dt;
-        if (this.footTimer <= 0) {
-          this.footTimer = PHYS.footEvery;
-          // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리는 중에는 발을 따라 올린다)
-          if (this.speed < 1.2 || this.moving) this.pickFeet();
+        // 손가락으로 손을 뻗는 중(사람 조작)에는 발을 몸 아래 좋은 자리로 옮기고, 다리가 다 펴져
+        // 곧 빠질 것 같으면 기다리지 않고 바로 따라 올린다(발이 빠진 채 한 손으로 매달리면 힘이 크게 빠진다)
+        const reaching = this.aim[0] !== null || this.aim[1] !== null;
+        const strained = reaching && this.feetStrained();
+        if (this.footTimer <= 0 || strained) {
+          if (this.footTimer <= 0) this.footTimer = PHYS.footEvery;
+          // 크게 흔들리는 동안에는 발을 못 붙인다(몸을 끌어올리거나 손을 뻗는 중에는 발을 따라 올린다)
+          if (this.speed < 1.2 || this.moving || reaching) this.pickFeet(reaching);
         }
       }
       this.gripStep(dt, events);
@@ -1051,8 +1055,30 @@ export class Climb {
     }
   }
 
-  /** 발 자리 고르기: 엉덩이 아래 다리가 닿는 홀드 중 높은 곳(구부린 다리가 더 잘 민다). */
-  private pickFeet(): void {
+  /** 디딘 발이 다리를 거의 다 펴 곧 빠질 듯한가(자동 발) */
+  private feetStrained(): boolean {
+    for (const i of [0, 1] as const) {
+      const f = this.feet[i];
+      if (!f) continue;
+      const dx = this.p.x + SIDE[i] * 0.1 - f.x;
+      const dy = this.p.y - PHYS.hipY - (f.y + 0.09);
+      if (Math.hypot(dx, dy) > PHYS.legLen + PHYS.footCutSlack * 0.25 && this.feetCanRise()) return true;
+    }
+    return false;
+  }
+
+  /** 지금보다 높이 디딜 발 홀드가 있는가(없으면 다시 고르지 않음: 매 순간 찾지 않게) */
+  private feetCanRise(): boolean {
+    const hip = v(this.p.x, this.p.y - PHYS.hipY);
+    const low = Math.min(this.feet[0]?.y ?? Infinity, this.feet[1]?.y ?? Infinity);
+    return this.holds().some((h) => canFoot(h) && h.y > low + 0.05 && hip.y - (h.y + 0.09) > 0.15 && Math.hypot(hip.x - h.x, hip.y - (h.y + 0.09)) <= PHYS.legLen - 0.02);
+  }
+
+  /**
+   * 발 자리 고르기: 엉덩이 아래 다리가 닿는 홀드 중 높은 곳(구부린 다리가 더 잘 민다).
+   * reaching: 손을 뻗는 중(사람 조작)이면 지금 발보다 몸 아래 더 나은 자리가 있을 때도 옮긴다.
+   */
+  private pickFeet(reaching = false): void {
     const hip = v(this.p.x, this.p.y - PHYS.hipY);
     const handIds = new Set([this.hands[0]?.id, this.hands[1]?.id]);
     const cand = this.holds().filter((h) => {
@@ -1061,24 +1087,29 @@ export class Climb {
       return dy > 0.15 && Math.hypot(hip.x - h.x, dy) <= PHYS.legLen - 0.02;
     });
     for (const i of [0, 1] as const) {
-      // 지금 발이 아직 버틸 만하면 그대로 둔다(발이 깜빡이며 바뀌지 않게)
-      const cur = this.feet[i];
-      if (cur) {
-        const dy = hip.y - (cur.y + 0.09);
-        if (dy > 0.1 && Math.hypot(hip.x - cur.x, dy) <= PHYS.legLen + PHYS.footCutSlack * 0.5) {
-          const better = cand.some((h) => h.y > cur.y + 0.3);
-          if (!better) continue;
-        }
-      }
+      // 높고, 몸 아래에 가까운 홀드일수록 좋다(옆으로 멀리 있는 발은 몸무게를 거의 못 받친다)
+      const score = (h: Hold) => {
+        const side = (h.x - hip.x) * SIDE[i];
+        return h.y - Math.abs(h.x - (hip.x + SIDE[i] * 0.2)) * 0.6 + (side > -0.1 ? 0.2 : 0);
+      };
       let best: Hold | null = null;
       let bestScore = -Infinity;
       for (const h of cand) {
-        const side = (h.x - hip.x) * SIDE[i];
-        const score = h.y - Math.abs(h.x - (hip.x + SIDE[i] * 0.2)) * 0.6 + (side > -0.1 ? 0.2 : 0);
-        if (score > bestScore) {
+        const sc = score(h);
+        if (sc > bestScore) {
           best = h;
-          bestScore = score;
+          bestScore = sc;
         }
+      }
+      // 지금 발이 아직 버틸 만하고 새 자리가 크게 낫지 않으면 그대로 둔다(발이 깜빡이며 바뀌지 않게)
+      const cur = this.feet[i];
+      if (cur) {
+        const dy = hip.y - (cur.y + 0.09);
+        const holds = dy > 0.1 && Math.hypot(hip.x - cur.x, dy) <= PHYS.legLen + PHYS.footCutSlack * 0.5;
+        if (holds && !reaching && !cand.some((h) => h.y > cur.y + 0.3)) continue;
+        if (holds && reaching && (!best || bestScore < score(cur) + 0.3)) continue;
+        // 손을 뻗는 중 옮길 곳이 없으면 디딘 발은 그대로(빠질지는 다리 길이가 정한다)
+        if (reaching && !best) continue;
       }
       this.feet[i] = best;
     }

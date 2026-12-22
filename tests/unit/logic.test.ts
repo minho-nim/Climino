@@ -447,3 +447,27 @@ test('기록: 깨진 저장은 처음부터, 무한은 높이·도전은 빠른 
   store.set('climino.best.v1', JSON.stringify({ reach: 33.3, swing: 500, jump: 900 }));
   assert.deepEqual(loadRecords(storage), { endless: 33.3, grades: {} });
 });
+
+test('자동 발: 한 손으로 천천히 멀리 뻗어도 발이 따라 올라와 힘이 크게 빠지지 않는다', () => {
+  // 예전에는 뻗는 동안 발이 옆 홀드에 남거나 빠져 시드 7은 14, 42는 11쯤 빠졌다(지금 7·4쯤)
+  for (const seed of [7, 42, 5]) {
+    const w = new EndlessWall(seed);
+    w.ensureUpTo(20);
+    const c = new Climb(() => w.holds, { autoFeet: true });
+    const DT = 1 / 120;
+    for (let t = 0; t < 1.5; t += DT) c.update(DT, null);
+    const target = w.holds
+      .filter((h) => h.kind !== 'foot' && c.handReaches(0, h) && h.id !== c.hands[0]?.id && h.id !== c.hands[1]?.id)
+      .sort((a, b) => b.y - a.y)[0];
+    const start = { x: c.pose.handL.x, y: c.pose.handL.y };
+    const st0 = c.stamina;
+    let spent = NaN;
+    for (let t = 0; t < 2.5 && Number.isNaN(spent); t += DT) {
+      const f = Math.min(1, t / 2);
+      const at = { x: start.x + (target.x - start.x) * f, y: start.y + (target.y - start.y) * f };
+      const ev = c.update(DT, { kind: 'reach', hand: 0, at });
+      if (ev.includes('grab') || ev.includes('match')) spent = st0 - c.stamina;
+    }
+    assert.ok(spent <= 9, `시드 ${seed}: 잡을 때까지 힘 ${spent.toFixed(1)} 씀`);
+  }
+});
