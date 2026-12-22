@@ -275,6 +275,12 @@ test('처음 시작하면 플레이 방법이 먼저 뜨고, 시작하기를 누
   await expect(page.locator('#screen-howto')).toBeVisible();
   await expect(page.locator('#screen-howto')).toContainText('손 뻗기');
   await expect(page.locator('#screen-howto')).toContainText('발은 저절로 따라와요');
+  // 홀드 종류 표: 여섯 가지가 벽과 같은 그림으로 그려진다
+  await expect(page.locator('.hold-legend li')).toHaveCount(6);
+  await expect(page.locator('.hold-legend')).toContainText('작은 홀드');
+  await expect
+    .poll(() => page.evaluate(() => [...document.querySelectorAll<HTMLCanvasElement>('canvas[data-hold]')].every((c) => c.width > 0 && c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data[3] > 0)))
+    .toBe(true);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
   await page.getByRole('button', { name: '시작하기' }).click();

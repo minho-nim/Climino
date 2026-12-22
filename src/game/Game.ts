@@ -277,10 +277,22 @@ export class Game {
     note.textContent = advanced
       ? '노란 점선 홀드는 밀고 놓으면 뛰어요. 몸통을 아래로 당겼다 놓아도 뛰어요.'
       : '노란 점선 홀드는 밀고 놓으면 뛰어요. 날아가다 고리가 맞을 때 눌러 잡아요.';
+    this.drawHoldLegend();
     $('#howto-start').textContent = this.pendingStart ? '시작하기' : '알겠어요';
     $('#howto-back').hidden = !this.pendingStart;
     this.setScreen('howto');
     $('#howto-start').focus();
+  }
+
+  /** 플레이 방법의 홀드 표: 벽에 그리는 그림 그대로(화면이 보인 뒤에 크기를 재서 그린다) */
+  private drawHoldLegend(): void {
+    requestAnimationFrame(() => {
+      document.querySelectorAll<HTMLCanvasElement>('canvas[data-hold]').forEach((c, i) => {
+        const k = c.dataset.hold;
+        const kind = k === 'crimp' || k === 'foot' || k === 'top' ? k : 'jug';
+        this.world.holdIcon(c, { id: 7 + i * 13, x: 0, y: 0, kind, rest: k === 'rest', off: k === 'off', color: k === 'off' ? '#4f8fe0' : undefined });
+      });
+    });
   }
 
   private closeHowto(): void {

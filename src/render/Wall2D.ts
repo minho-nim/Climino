@@ -63,7 +63,7 @@ export interface DynoTiming {
 
 export class Wall2D {
   private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
+  private ctx: CanvasRenderingContext2D;
   private readonly figure = new Figure2D();
   private holds: readonly Hold[] = [];
   private reach: readonly Hold[] = [];
@@ -508,9 +508,8 @@ export class Wall2D {
     }
   }
 
-  private sticker(text: string, cx: number, cy: number, bg: string, fg: string): void {
+  private sticker(text: string, cx: number, cy: number, bg: string, fg: string, s = this.scale): void {
     const ctx = this.ctx;
-    const s = this.scale;
     ctx.font = `${Math.max(12, 0.17 * s)}px Jua, sans-serif`;
     const tw = ctx.measureText(text).width + 0.2 * s;
     const th = Math.max(20, 0.28 * s);
@@ -526,6 +525,30 @@ export class Wall2D {
     ctx.textBaseline = 'middle';
     ctx.fillText(text, cx, cy + 1);
     ctx.textAlign = 'left';
+  }
+
+  /** 설명용 홀드 그림(플레이 방법의 홀드 표). 벽에 그리는 것과 같은 모양·색·스티커. */
+  holdIcon(canvas: HTMLCanvasElement, h: Hold): void {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || 64;
+    const hh = canvas.clientHeight || 56;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(hh * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = C.wall;
+    ctx.fillRect(0, 0, w, hh);
+    const s = h.kind === 'top' ? 70 : 120;
+    const prev = this.ctx;
+    this.ctx = ctx;
+    try {
+      const cy = h.kind === 'top' ? hh * 0.32 : h.rest ? hh * 0.64 : hh / 2;
+      this.drawHold({ ...h, rest: false }, w / 2, cy, s);
+      if (h.rest) this.sticker('쉼', w / 2, hh * 0.24, '#bfe8f5', C.ink, 70);
+    } finally {
+      this.ctx = prev;
+    }
   }
 
   private drawHold(h: Hold, cx: number, cy: number, s: number): void {
@@ -579,8 +602,8 @@ export class Wall2D {
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1.2, 0.018 * s), 0, Math.PI * 2);
     ctx.fill();
-    if (h.kind === 'top') this.sticker('TOP', cx, cy + (ry + 0.22) * s, C.pink, C.cream);
+    if (h.kind === 'top') this.sticker('TOP', cx, cy + (ry + 0.22) * s, C.pink, C.cream, s);
     // 쉬는 자리: 두 손 모아 팔을 펴고 쉴 곳(루트 읽기에서 미리 찾게)
-    else if (h.rest && !h.off) this.sticker('쉼', cx + (rx + 0.2) * s, cy - (ry + 0.08) * s, '#bfe8f5', C.ink);
+    else if (h.rest && !h.off) this.sticker('쉼', cx + (rx + 0.2) * s, cy - (ry + 0.08) * s, '#bfe8f5', C.ink, s);
   }
 }
