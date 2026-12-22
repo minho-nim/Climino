@@ -477,6 +477,8 @@ export class Game {
       if (this.lateGrab[hand] <= 0 && !run.climb.hands[hand] && !this.handBusy(hand)) this.queue({ kind: 'reach', hand, at: null });
     }
     const tap = this.cmdQueue.shift() ?? null;
+    // 다시보기는 첫 조작(첫 홀드로 손을 뻗음) 조금 전부터 끝까지 담는다
+    if (tap) this.replay.arm();
     const events = this.simulate(run, Math.min(dt, 0.1), tap);
     if (run.climb.status === 'climbing') run.elapsedMs += dt * 1000;
     this.handleEvents(run, events);
@@ -994,7 +996,9 @@ export class Game {
     }
     make.disabled = true;
     status.textContent = 'GIF 만드는 중…';
-    const blob = await this.replay.toGif(this.replayCaption());
+    const blob = await this.replay.toGif(this.replayCaption(), (done) => {
+      status.textContent = `GIF 만드는 중… ${Math.round(done * 100)}%`;
+    });
     if (!blob) {
       status.textContent = 'GIF를 만들지 못했어요';
       make.disabled = false;
@@ -1013,7 +1017,31 @@ export class Game {
     const file = new File([blob], 'climino.gif', { type: 'image/gif' });
     box.querySelector<HTMLButtonElement>('.replay-share')!.hidden = !(navigator.canShare?.({ files: [file] }) ?? false);
     box.querySelector<HTMLElement>('.replay-actions')!.hidden = false;
-    status.textContent = `${(blob.size / 1024 / 1024).toFixed(1)}MB · 마지막 몇 초`;
+    // 아이폰·아이패드는 내려받으면 '파일' 앱으로 가므로, 공유 창의 '이미지 저장'으로 사진 앱(갤러리)에 바로 넣는다
+    const toPhotos = isAppleMobile() && (navigator.canShare?.({ files: [file] }) ?? false);
+    save.textContent = toPhotos ? '사진에 저장' : '저장하기';
+    save.dataset.photos = toPhotos ? '1' : '';
+    const size = `${(blob.size / 1024 / 1024).toFixed(1)}MB`;
+    const sec = Math.round(this.replay.seconds);
+    const speed = this.replay.speed;
+    const len = `전체 ${sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`}${speed > 1.05 ? ` · ${speed.toFixed(1)}배 빨리` : ''}`;
+    status.textContent = toPhotos ? `${size} · ${len} · '사진에 저장' 뒤 '이미지 저장'을 누르면 사진 앱에 들어가요` : `${size} · ${len}`;
+  }
+
+  /** 저장 단추: 아이폰은 사진 앱으로, 그 밖에는 파일로 내려받는다(안드로이드는 갤러리의 Download 앨범에 보임) */
+  private async saveReplay(e: Event, save: HTMLAnchorElement): Promise<void> {
+    if (!save.dataset.photos || !this.replayBlob) return;
+    e.preventDefault();
+    const file = new File([this.replayBlob], save.download || 'climino.gif', { type: 'image/gif' });
+    try {
+      // 파일만 넘겨야 공유 창에 '이미지 저장'이 나온다(글을 같이 넘기면 빠질 수 있음)
+      await navigator.share({ files: [file] });
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      // 공유 창을 못 열면 예전처럼 내려받는다
+      save.dataset.photos = '';
+      save.click();
+    }
   }
 
   private async shareReplay(): Promise<void> {
@@ -1064,6 +1092,7 @@ export class Game {
     $('#howto-start').addEventListener('click', () => this.closeHowto());
     for (const b of document.querySelectorAll('.replay-make')) b.addEventListener('click', () => void this.makeReplay());
     for (const b of document.querySelectorAll('.replay-share')) b.addEventListener('click', () => void this.shareReplay());
+    for (const b of document.querySelectorAll<HTMLAnchorElement>('.replay-save')) b.addEventListener('click', (e) => void this.saveReplay(e, b));
     $('#howto-back').addEventListener('click', () => {
       this.pendingStart = null;
       this.showTitle();
@@ -1323,4 +1352,9 @@ export class Game {
       },
     };
   }
+}
+
+/** 아이폰·아이패드(데스크톱 모드 아이패드 포함) */
+function isAppleMobile(): boolean {
+  return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }

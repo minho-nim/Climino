@@ -368,6 +368,11 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   await expect(page.locator('#share-box')).toBeHidden();
 
   // 다시보기: 방금 오른 장면을 GIF로 만들어 저장·공유할 수 있다
+  // 휴대폰 공유 창을 흉내 낸다(시험 브라우저에는 없음): 무엇을 넘겼는지 기록
+  await page.evaluate(() => {
+    const w = window as unknown as { __shared?: ShareData };
+    Object.assign(navigator, { canShare: () => true, share: async (d: ShareData) => void (w.__shared = d) });
+  });
   await page.locator('#screen-clear .replay-make').click();
   await expect(page.locator('#screen-clear .replay-img')).toBeVisible({ timeout: 15000 });
   const head = await page.evaluate(async () => {
@@ -381,6 +386,19 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   expect(head.w).toBeGreaterThan(100);
   expect(head.download).toMatch(/^climino-\d+\.gif$/);
   await expect(page.locator('#screen-clear .replay-save')).toBeVisible();
+  // 아이폰은 '사진에 저장' → 공유 창에 GIF 파일만 넘겨 '이미지 저장'으로 사진 앱에 들어가게 한다
+  const iphone = /iPhone/.test(await page.evaluate(() => navigator.userAgent));
+  await expect(page.locator('#screen-clear .replay-save')).toHaveText(iphone ? '사진에 저장' : '저장하기');
+  if (iphone) {
+    await page.locator('#screen-clear .replay-save').click();
+    const shared = await page.evaluate(() => {
+      const d = (window as unknown as { __shared?: ShareData }).__shared;
+      return d && { files: d.files?.map((f) => [f.type, f.name, f.size]), text: d.text ?? null };
+    });
+    expect(shared?.files?.[0]?.[0]).toBe('image/gif');
+    expect(shared?.files?.[0]?.[1]).toMatch(/^climino-\d+\.gif$/);
+    expect(shared?.text).toBeNull();
+  }
 
   await page.locator('#clear-next').click();
   await expect(page.locator('#hud-sub')).toContainText('노랑 V0');
