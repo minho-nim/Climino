@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { GRADES, PHYS, ROUTE, WALL } from '../../src/config.ts';
 import { Climb, reachDistance, type Cmd } from '../../src/logic/climb.ts';
 import { buildGradeRoute } from '../../src/logic/grades.ts';
-import { loadRecords, saveEndless, saveGradeTime } from '../../src/logic/records.ts';
+import { loadRecords, recordFall, recordSend, saveEndless, saveGradeTime } from '../../src/logic/records.ts';
 import { decodeRoute, encodeRoute, markTop, readRouteFromHash, routeLink, type Route } from '../../src/logic/route.ts';
 import { EndlessWall, type Hold } from '../../src/logic/wall.ts';
 import { DT, playEndless, playGrade, playHolds } from './bots.ts';
@@ -432,20 +432,50 @@ test('기록: 깨진 저장은 처음부터, 무한은 높이·도전은 빠른 
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
   store.set('climino.best.v2', '{broken');
   const rec = loadRecords(storage);
-  assert.deepEqual(rec, { endless: 0, grades: {} });
+  assert.deepEqual(rec, { endless: 0, grades: {}, tries: {}, sends: {} });
   assert.equal(saveEndless(storage, rec, 12.34), true);
   assert.equal(saveEndless(storage, rec, 10), false);
   assert.equal(saveGradeTime(storage, rec, 'white', 20000), true);
   assert.equal(saveGradeTime(storage, rec, 'white', 25000), false);
   assert.equal(saveGradeTime(storage, rec, 'white', 18000), true);
   assert.equal(saveGradeTime(storage, rec, 'nope', 1000), false);
-  assert.deepEqual(loadRecords(storage), { endless: 12.3, grades: { white: 18000 } });
+  assert.deepEqual(loadRecords(storage), { endless: 12.3, grades: { white: 18000 }, tries: {}, sends: {} });
   store.set('climino.best.v2', JSON.stringify({ endless: 'a', grades: { white: -3, black: 5000, evil: 1 } }));
-  assert.deepEqual(loadRecords(storage), { endless: 0, grades: { black: 5000 } });
+  assert.deepEqual(loadRecords(storage), { endless: 0, grades: { black: 5000 }, tries: {}, sends: {} });
   // 예전 기록: 홀드 잡기 높이를 무한 모드로 옮긴다
   store.clear();
   store.set('climino.best.v1', JSON.stringify({ reach: 33.3, swing: 500, jump: 900 }));
-  assert.deepEqual(loadRecords(storage), { endless: 33.3, grades: {} });
+  assert.deepEqual(loadRecords(storage), { endless: 33.3, grades: {}, tries: {}, sends: {} });
+});
+
+test('완등 방식: 첫 시도 완등은 플래시, 떨어진 뒤 완등은 레드포인트(몇 번째 시도), 이미 오른 루트는 다시 세지 않는다', () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const rec = loadRecords(storage);
+  // 하양: 첫 시도에 완등 → 플래시
+  assert.deepEqual(recordSend(storage, rec, 'white'), { style: 'flash', attempt: 1 });
+  saveGradeTime(storage, rec, 'white', 20000);
+  assert.equal(recordSend(storage, rec, 'white'), null);
+  assert.equal(recordFall(storage, rec, 'white'), 0);
+  // 노랑: 두 번 떨어지고 세 번째에 완등 → 레드포인트 3번째
+  assert.equal(recordFall(storage, rec, 'yellow'), 1);
+  assert.equal(recordFall(storage, rec, 'yellow'), 2);
+  assert.deepEqual(recordSend(storage, rec, 'yellow'), { style: 'redpoint', attempt: 3 });
+  assert.equal(recordFall(storage, rec, 'nope'), 0);
+  // 저장했다가 다시 읽어도 같다
+  const back = loadRecords(storage);
+  assert.deepEqual(back.sends, { white: { style: 'flash', attempt: 1 }, yellow: { style: 'redpoint', attempt: 3 } });
+  assert.deepEqual(back.tries, { yellow: 2 });
+  // 이 기능 전에 완등한 기록(시간만 있음)은 방식을 지어내지 않는다
+  const old = new Map<string, string>([['climino.best.v2', JSON.stringify({ endless: 3, grades: { orange: 9000 } })]]);
+  const oldStorage = { getItem: (k: string) => old.get(k) ?? null, setItem: (k: string, v: string) => void old.set(k, v) };
+  const r2 = loadRecords(oldStorage);
+  assert.equal(recordSend(oldStorage, r2, 'orange'), null);
+  // 깨진 값은 버린다
+  old.set('climino.best.v2', JSON.stringify({ tries: { red: -1, blue: 2.5, green: 4 }, sends: { red: { style: 'wow', attempt: 1 }, green: { style: 'redpoint', attempt: 5 } } }));
+  const r3 = loadRecords(oldStorage);
+  assert.deepEqual(r3.tries, { green: 4 });
+  assert.deepEqual(r3.sends, { green: { style: 'redpoint', attempt: 5 } });
 });
 
 test('자동 발: 한 손으로 천천히 멀리 뻗어도 발이 따라 올라와 힘이 크게 빠지지 않는다', () => {

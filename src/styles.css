@@ -411,7 +411,7 @@ h2 {
 .grade-btn {
   display: grid;
   grid-template-columns: 30px 1fr;
-  grid-template-areas: "sw name" "sw meta";
+  grid-template-areas: "sw name" "sw meta" "sw style";
   gap: 0 8px;
   align-items: center;
   min-height: 58px;
@@ -458,6 +458,23 @@ h2 {
 
 .grade-best {
   justify-self: end;
+}
+
+.grade-style {
+  grid-area: style;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grade-style:empty {
+  display: none;
+}
+
+.grade-btn.flash .grade-style {
+  color: #b8860b;
 }
 
 .grade-btn.done .grade-best {

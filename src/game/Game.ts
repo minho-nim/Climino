@@ -2,7 +2,7 @@ import { GRADES, PHYS, ROUTE, WALL, type Grade } from '../config';
 import { Loop } from '../core/Loop';
 import { Climb, type ClimbEvent, type Cmd, type FailReason, type Limb, type StaminaWhy, type Vec2 } from '../logic/climb';
 import { buildGradeRoute, gradeById } from '../logic/grades';
-import { loadRecords, saveEndless, saveGradeTime, type Records } from '../logic/records';
+import { loadRecords, recordFall, recordSend, saveEndless, saveGradeTime, type Records } from '../logic/records';
 import { clampHoldPosition, decodeRoute, encodeRoute, handHoldCount, markTop, readRouteFromHash, routeLink, type Route } from '../logic/route';
 import { canHand, EndlessWall, nearestHold, type Hold } from '../logic/wall';
 import { Wall2D } from '../render/Wall2D';
@@ -434,8 +434,13 @@ export class Game {
       $('#over-best').textContent = isNew ? '무한 모드 최고 기록을 넘었어요' : `무한 모드 최고 ${this.records.endless.toFixed(1)}m`;
     } else {
       $('#over-title').textContent = '떨어졌어요';
-      $('#over-best').textContent = run.grade
-        ? `${run.grade.name} ${run.grade.v} 루트를 처음부터 다시 올라 보세요`
+      const g = run.grade;
+      const sent = g && (this.records.sends[g.id] || this.records.grades[g.id] !== undefined);
+      const tries = g && !sent ? recordFall(this.storage, this.records, g.id) : 0;
+      $('#over-best').textContent = g
+        ? tries > 0
+          ? `${g.name} ${g.v} ${tries}번째 시도 · 다시 와서 완등하면 레드포인트!`
+          : `${g.name} ${g.v} 루트를 처음부터 다시 올라 보세요`
         : '처음부터 다시 올라 보세요';
     }
     $('#retry-button').focus();
@@ -459,10 +464,23 @@ export class Game {
       shareBox.hidden = true;
       const grade = run.grade;
       const prev = this.records.grades[grade.id];
+      // 처음 완등이면 방식: 첫 시도 = 플래시, 떨어진 뒤 다시 와서 = 레드포인트
+      const send = recordSend(this.storage, this.records, grade.id);
       const isNew = saveGradeTime(this.storage, this.records, grade.id, run.elapsedMs);
-      $('#clear-title').textContent = isNew ? (prev === undefined ? `${grade.name} 완등!` : '새 기록!') : `${grade.name} 완등!`;
-      $('#clear-compare').textContent =
-        prev === undefined
+      $('#clear-title').textContent = send
+        ? send.style === 'flash'
+          ? '⚡ 플래시!'
+          : '레드포인트!'
+        : isNew
+          ? prev === undefined
+            ? `${grade.name} 완등!`
+            : '새 기록!'
+          : `${grade.name} 완등!`;
+      $('#clear-compare').textContent = send
+        ? send.style === 'flash'
+          ? `${grade.name} ${grade.v} 루트를 첫 시도에 완등했어요.`
+          : `${grade.name} ${grade.v} 루트를 ${send.attempt}번째 시도에 완등했어요.`
+        : prev === undefined
           ? `${grade.name} ${grade.v} 루트를 처음으로 올랐어요.`
           : `최고 ${formatTime(this.records.grades[grade.id])}${isNew ? ` (${((run.elapsedMs - prev) / 1000).toFixed(1)}초)` : ''}`;
       const next = GRADES[GRADES.indexOf(grade) + 1];
@@ -512,7 +530,7 @@ export class Game {
       btn.className = 'grade-btn';
       btn.dataset.grade = g.id;
       btn.style.setProperty('--grade', g.color);
-      btn.innerHTML = `<span class="grade-swatch" aria-hidden="true"></span><span class="grade-name"></span><span class="grade-meta"></span><span class="grade-best"></span>`;
+      btn.innerHTML = `<span class="grade-swatch" aria-hidden="true"></span><span class="grade-name"></span><span class="grade-meta"></span><span class="grade-best"></span><span class="grade-style"></span>`;
       btn.querySelector('.grade-name')!.textContent = `${g.name} ${g.v}`;
       btn.querySelector('.grade-meta')!.textContent = `${g.height}m`;
       btn.addEventListener('click', () => this.startPlay('grade', g, null));
@@ -524,9 +542,15 @@ export class Game {
     for (const g of GRADES) {
       const btn = $(`[data-grade="${g.id}"]`);
       const best = this.records.grades[g.id];
+      const send = this.records.sends[g.id];
+      const tries = this.records.tries[g.id] ?? 0;
+      // 완등 방식 배지: 플래시(첫 시도) · 레드포인트(몇 번째) · 아직이면 시도 수
+      const style = send ? (send.style === 'flash' ? '⚡ 플래시' : `레드포인트 ${send.attempt}번째`) : best === undefined && tries > 0 ? `시도 ${tries}번` : '';
+      btn.querySelector('.grade-style')!.textContent = style;
       btn.querySelector('.grade-best')!.textContent = best === undefined ? '아직' : formatTime(best);
       btn.classList.toggle('done', best !== undefined);
-      btn.setAttribute('aria-label', `${g.name} ${g.v}, 높이 ${g.height}미터, ${best === undefined ? '아직 못 오름' : `최고 ${formatTime(best)}`}`);
+      btn.classList.toggle('flash', send?.style === 'flash');
+      btn.setAttribute('aria-label', `${g.name} ${g.v}, 높이 ${g.height}미터, ${best === undefined ? '아직 못 오름' : `최고 ${formatTime(best)}`}${style ? `, ${style}` : ''}`);
     }
   }
 
@@ -1335,8 +1359,9 @@ export class Game {
     });
     $('#resume-button').addEventListener('click', () => this.resume());
     $('#pause-home').addEventListener('click', () => {
-      // 중간에 나가도 그때까지 오른 높이는 기록에 남긴다
+      // 중간에 나가도 그때까지 오른 높이는 기록에 남긴다. 도전 루트는 출발했으면 한 번 시도한 것으로 센다
       if (this.run?.kind === 'endless') saveEndless(this.storage, this.records, this.run.climb.height);
+      else if (this.run?.grade && this.run.elapsedMs > 0 && this.run.climb.status === 'climbing') recordFall(this.storage, this.records, this.run.grade.id);
       this.showTitle();
     });
     $('#retry-button').addEventListener('click', () => this.retry());

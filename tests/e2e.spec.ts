@@ -387,7 +387,9 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   expect(hintBox.y).toBeGreaterThan(canvasBox.y + bodyPos.y + 60);
   for (let i = 0; i < 24 && (await diag(page)).screen === 'play'; i += 1) await climbOneHold(page);
   await expect(page.locator('#screen-clear')).toBeVisible();
-  await expect(page.locator('#clear-title')).toHaveText('하양 완등!');
+  // 처음 시도에 완등하면 플래시
+  await expect(page.locator('#clear-title')).toHaveText('⚡ 플래시!');
+  await expect(page.locator('#clear-compare')).toContainText('첫 시도');
   await expect(page.locator('#clear-next')).toHaveText('다음: 노랑 V0');
   await expect(page.locator('#share-box')).toBeHidden();
 
@@ -471,6 +473,33 @@ test('기본 모드 뛰어 잡기: 루트 읽기에서 출발을 누르고, 노�
   const d = await diag(page);
   expect(d.events.dyno).toBe(1);
   expect(d.status).toBe('climbing');
+  expect(errors).toEqual([]);
+});
+
+test('완등 방식: 루트 목록에 플래시·레드포인트·시도 수가 보이고, 출발한 뒤 그만두면 시도가 하나 는다', async ({ page }) => {
+  const errors = watchErrors(page);
+  await open(page);
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'climino.best.v2',
+      JSON.stringify({ endless: 0, grades: { white: 20000, orange: 30000 }, tries: { yellow: 2, orange: 1 }, sends: { white: { style: 'flash', attempt: 1 }, orange: { style: 'redpoint', attempt: 2 } } }),
+    ),
+  );
+  await page.reload();
+  await skipHowto(page);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('grades'));
+  const btn = (id: string) => page.locator(`[data-grade="${id}"]`);
+  await expect(btn('white')).toContainText('⚡ 플래시');
+  await expect(btn('orange')).toContainText('레드포인트 2번째');
+  await expect(btn('yellow')).toContainText('시도 2번');
+  // 노랑에 출발해 한 홀드 오르고 일시정지 → 처음으로: 시도 3번
+  await btn('yellow').click();
+  await settle(page);
+  await climbOneHold(page);
+  await page.locator('#pause-button').click();
+  await page.locator('#pause-home').click();
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('grades'));
+  await expect(btn('yellow')).toContainText('시도 3번');
   expect(errors).toEqual([]);
 });
 
