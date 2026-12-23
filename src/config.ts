@@ -7,9 +7,9 @@ export const WALL = {
   chunkHeight: 6, // 벽을 만드는 덩어리 높이(추정)
   spineGapMin: 0.65, // 시작 높이에서 등뼈 세로 간격 최소
   spineGapMax: 0.95, // 시작 높이에서 등뼈 세로 간격 최대
-  spineGapGrowth: 0.3, // 어려워질 때 간격이 더 벌어지는 양(120m에서 최대)
+  spineGapGrowth: 0.3, // 어려워질 때 간격이 더 벌어지는 양(hardHeight에서 최대)
   spineShiftMax: 1.0, // 등뼈 가로 이동 최대: √(1.0²+1.25²)=1.60 < 손 닿는 거리 1.7(PHYS.staticReach)
-  hardHeight: 120, // 이 높이에서 난이도 최대(10분 정도, 추정). 2026-12-22 잠깐 66으로 낮췄다가 발 받침을 되돌리며 120으로
+  hardHeight: 90, // 이 높이에서 난이도 최대. 2026-12-23 120 → 90: 소유자 "쉬워"(봇 무한 평균 34 → 28m)
   decoysPerChunk: 5, // 곁가지 홀드 수(추정)
   decoyOffsetMax: 2.0, // 곁가지가 등뼈에서 벗어나는 가로 거리 최대(점프 봇이 벽 끝에 갇혀서 줄임)
   crimpChanceStart: 0.1, // 시작 때 작은 홀드 비율
@@ -80,7 +80,7 @@ export const PHYS = {
   handSpeed: 6, // 손가락을 따라가는 빈손 빠르기(m/s)
   idlePull: 0.8, // 손을 옮기는 중이 아닐 때 팔이 몸을 끌어올리는 최대 빠르기(m/s)
   footRecover: 0.35, // 발이 빠지면 이만큼 뒤에 닿는 홀드를 저절로 다시 디딘다(초)
-  grabRadius: 0.2,
+  grabRadius: 0.14, // 2026-12-23 0.2 → 0.14: 손이 너무 잘 붙어서(소유자)
   /** 놓은 홀드를 다시 잡기까지(초) */
   regrabDelay: 0.3, // 빈손이 홀드에 이만큼 가까우면 잡는다(m)
   bodyK: 22, // 몸통을 끌어 무게중심을 옮기는 힘(1/s²)
@@ -119,12 +119,12 @@ export interface Grade {
 }
 
 export const GRADES: readonly Grade[] = [
-  { id: 'white', name: '하양', v: 'VB', color: '#f4efe6', seed: 101, height: 8, gapMin: 0.55, gapMax: 0.8, shift: 0.6, crimp: 0, feet: 1, dynos: 0 },
-  { id: 'yellow', name: '노랑', v: 'V0', color: '#ffd23f', seed: 202, height: 9, gapMin: 0.6, gapMax: 0.9, shift: 0.7, crimp: 0.1, feet: 0.9, dynos: 0 },
-  { id: 'orange', name: '주황', v: 'V1', color: '#ff8a3d', seed: 303, height: 10, gapMin: 0.65, gapMax: 0.95, shift: 0.8, crimp: 0.2, feet: 0.8, dynos: 0 },
-  { id: 'green', name: '초록', v: 'V2', color: '#35d0a5', seed: 404, height: 11, gapMin: 0.7, gapMax: 1.05, shift: 0.9, crimp: 0.3, feet: 0.7, dynos: 0 },
-  { id: 'blue', name: '파랑', v: 'V3', color: '#3f7fe0', seed: 505, height: 12, gapMin: 0.75, gapMax: 1.15, shift: 1.0, crimp: 0.4, feet: 0.55, dynos: 1 },
-  { id: 'red', name: '빨강', v: 'V4', color: '#ff4f5e', seed: 606, height: 13, gapMin: 0.8, gapMax: 1.25, shift: 1.0, crimp: 0.5, feet: 0.45, dynos: 1 },
-  { id: 'purple', name: '보라', v: 'V5', color: '#9b5de5', seed: 707, height: 14, gapMin: 0.85, gapMax: 1.3, shift: 1.05, crimp: 0.6, feet: 0.35, dynos: 2 },
-  { id: 'black', name: '검정', v: 'V6', color: '#2b2440', seed: 808, height: 15, gapMin: 0.9, gapMax: 1.35, shift: 1.1, crimp: 0.7, feet: 0.25, dynos: 2 },
+  { id: 'white', name: '하양', v: 'VB', color: '#f4efe6', seed: 101, height: 10, gapMin: 0.55, gapMax: 0.8, shift: 0.6, crimp: 0, feet: 1, dynos: 0 },
+  { id: 'yellow', name: '노랑', v: 'V0', color: '#ffd23f', seed: 202, height: 12, gapMin: 0.6, gapMax: 0.9, shift: 0.7, crimp: 0.15, feet: 0.9, dynos: 0 },
+  { id: 'orange', name: '주황', v: 'V1', color: '#ff8a3d', seed: 303, height: 14, gapMin: 0.65, gapMax: 1.0, shift: 0.8, crimp: 0.3, feet: 0.75, dynos: 0 },
+  { id: 'green', name: '초록', v: 'V2', color: '#35d0a5', seed: 404, height: 16, gapMin: 0.75, gapMax: 1.1, shift: 0.9, crimp: 0.4, feet: 0.6, dynos: 1 },
+  { id: 'blue', name: '파랑', v: 'V3', color: '#3f7fe0', seed: 510, height: 18, gapMin: 0.75, gapMax: 1.15, shift: 1.0, crimp: 0.45, feet: 0.55, dynos: 1 },
+  { id: 'red', name: '빨강', v: 'V4', color: '#ff4f5e', seed: 606, height: 20, gapMin: 0.85, gapMax: 1.3, shift: 1.0, crimp: 0.6, feet: 0.4, dynos: 2 },
+  { id: 'purple', name: '보라', v: 'V5', color: '#9b5de5', seed: 712, height: 22, gapMin: 0.85, gapMax: 1.3, shift: 1.05, crimp: 0.6, feet: 0.35, dynos: 2 },
+  { id: 'black', name: '검정', v: 'V6', color: '#2b2440', seed: 809, height: 24, gapMin: 0.9, gapMax: 1.35, shift: 1.1, crimp: 0.7, feet: 0.25, dynos: 3 },
 ];

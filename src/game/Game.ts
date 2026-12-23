@@ -13,9 +13,9 @@ const LIMB_NAMES = ['handL', 'handR', 'footL', 'footR'] as const;
 /** 조종판에서 손가락 1px을 밀면 손이 몇 px만큼 뻗는지 */
 const PAD_GAIN = 1.6;
 /** 손이 가는 길에서 이만큼(m) 옆의 홀드까지 '앞에 있는 홀드'로 보고 막힌다 */
-const PATH_WIDTH = 0.22;
+const PATH_WIDTH = 0.14; // 2026-12-23 0.22 → 0.14: 손이 너무 잘 붙어서(소유자)
 /** 민 거리의 이만큼 배까지 그 방향 앞의 홀드를 찾는다(덜 밀어도 닿게) */
-const PATH_AHEAD = 1.6;
+const PATH_AHEAD = 1.2;
 
 /**
  * 손가락 하나가 조종하는 것.
@@ -886,7 +886,7 @@ export class Game {
         return;
       }
       // 조준 보정: 닿는 홀드 가까이 밀면 그 홀드로 붙는다
-      const snap = this.snapAim(run, hand, g.anchor, at, 0.5, g.target);
+      const snap = this.snapAim(run, hand, g.anchor, at, 0.32, g.target);
       const from = hand === 0 ? climb.pose.handL : climb.pose.handR;
       if (!snap && this.aimDyno(run, hand, g, from, at, 0.5)) return;
       g.target = snap;
@@ -920,7 +920,7 @@ export class Game {
           return;
         }
         const start = g.hand === 0 ? climb.pose.handL : climb.pose.handR;
-        const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.4 : 0.25, g.target ?? null);
+        const snap = this.snapAim(run, g.hand, start, p, g.touch ? 0.28 : 0.18, g.target ?? null);
         if (!snap && this.aimDyno(run, g.hand, g, start, p, g.touch ? 0.4 : 0.25)) return;
         g.dyno = false;
         g.target = snap;
