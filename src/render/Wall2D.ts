@@ -61,6 +61,14 @@ export interface DynoTiming {
   window: number;
 }
 
+/** 계획한 홀드 번호. next = 다음에 잡을 것, done = 계획대로 잡음 */
+export interface PlanMark {
+  x: number;
+  y: number;
+  n: number;
+  state: 'next' | 'todo' | 'done';
+}
+
 export class Wall2D {
   private readonly canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -79,6 +87,8 @@ export class Wall2D {
   private shakeOff = { x: 0, y: 0 };
   drag: DragMark | null = null;
   timing: DynoTiming | null = null;
+  /** 루트 읽기에서 정한 손 순서(베타): 홀드 옆 번호 스티커 */
+  plan: PlanMark[] = [];
   /** 아래쪽 손 조종판 높이(px). 0이면 없음(마우스). 등반가는 조종판 위쪽 가운데에 보인다 */
   padH = 0;
   /** 아래쪽 맨 윗줄(px): 알림 글자 자리. 벽·사람·조종판을 가리지 않게 따로 비워 둔다 */
@@ -286,6 +296,28 @@ export class Wall2D {
     for (const h of this.holds) {
       if (h.y < yBottom - 0.5 || h.y > yTop + 0.5 || h.x < xLeft - 0.5 || h.x > xRight + 0.5) continue;
       this.drawHold(h, X(h.x), Y(h.y), s);
+    }
+    // 루트 읽기 계획: 번호 스티커(다음에 잡을 것은 분홍, 잡은 것은 흐리게)
+    for (const m of this.plan) {
+      if (m.y < yBottom - 0.5 || m.y > yTop + 0.5) continue;
+      const cx = X(m.x) - 0.2 * s;
+      const cy = Y(m.y) - 0.17 * s;
+      const r = Math.max(10, 0.12 * s) * (m.state === 'next' ? 1 + Math.sin(this.time * 6) * 0.08 : 1);
+      ctx.globalAlpha = m.state === 'done' ? 0.45 : 1;
+      ctx.fillStyle = m.state === 'next' ? C.pink : m.state === 'done' ? '#9fd8b8' : C.cream;
+      ctx.strokeStyle = C.ink;
+      ctx.lineWidth = Math.max(2, 0.025 * s);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = m.state === 'next' ? C.cream : C.ink;
+      ctx.font = `${Math.round(r * 1.15)}px Jua, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.state === 'done' ? '✓' : String(m.n), cx, cy + 1);
+      ctx.textAlign = 'left';
+      ctx.globalAlpha = 1;
     }
     // 닿는 홀드 고리(점선은 뛰어야 닿는 곳)
     const pulse = 1 + Math.sin(this.time * 6) * 0.06;

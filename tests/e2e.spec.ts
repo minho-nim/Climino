@@ -32,6 +32,8 @@ async function canvasPoint(page: Page, p: { x: number; y: number }): Promise<{ x
 
 /** 몸이 자리 잡을 때까지 기다린다(손을 옮기는 중이 아니고 흔들림이 작음). */
 async function settle(page: Page): Promise<void> {
+  // 루트 읽기 중이면 출발부터
+  if ((await diag(page)).preview) await page.locator('#read-go').click();
   await expect
     .poll(async () => {
       const d = await diag(page);
@@ -358,7 +360,7 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
 
   await page.getByRole('button', { name: /하양 VB/ }).click();
   await expect(page.locator('#hud-sub')).toContainText('하양 VB');
-  // 루트 읽기: 출발 전에 카메라가 꼭대기까지 훑는다. 그동안 시계는 멈춰 있고, 다 보면 저절로 출발
+  // 루트 읽기: 출발 전에 카메라가 꼭대기까지 훑는다. 그동안 시계는 멈춰 있고, 출발을 눌러야 시작
   await expect(page.locator('#hud-hint')).toContainText('루트 읽기');
   expect((await diag(page)).preview).toBe(true);
   const startY = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y;
@@ -367,7 +369,12 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
     .poll(async () => (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y - startY, { timeout: 3000 })
     .toBeGreaterThan(80);
   expect((await diag(page)).elapsedMs).toBe(0);
-  await expect.poll(async () => (await diag(page)).preview, { timeout: 6000 }).toBe(false);
+  // 다 훑어도 저절로 출발하지 않고 기다린다(직접 더 볼 수 있게)
+  await page.waitForTimeout(4500);
+  expect((await diag(page)).preview).toBe(true);
+  expect((await diag(page)).elapsedMs).toBe(0);
+  await page.locator('#read-go').click();
+  await expect.poll(async () => (await diag(page)).preview).toBe(false);
   await expect(page.locator('#hud-hint')).toContainText('하양 홀드만');
   // 알림은 아래 알림 줄에: 사람(몸통)보다 아래, 조종판보다 위
   await expect(page.locator('#hud-hint')).toHaveClass(/show/);
@@ -425,14 +432,14 @@ test('도전: 색깔 난이도 루트를 골라 완등하면 시간이 기록되
   expect(errors).toEqual([]);
 });
 
-test('기본 모드 뛰어 잡기: 루트 읽기는 누르면 건너뛰고, 노란 점선 홀드로 끌었다 놓으면 뛰며, 꼭짓점에서 누르면 잡는다', async ({ page }) => {
+test('기본 모드 뛰어 잡기: 루트 읽기에서 출발을 누르고, 노란 점선 홀드로 끌었다 놓으면 뛰며, 꼭짓점에서 누르면 잡는다', async ({ page }) => {
   test.setTimeout(90_000);
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('play-grade-blue'));
   await expect.poll(async () => (await diag(page)).preview).toBe(true);
   const box = (await page.locator('#game-canvas').boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + 200);
+  await page.locator('#read-go').click();
   await expect.poll(async () => (await diag(page)).preview).toBe(false);
   expect((await diag(page)).events.grab ?? 0).toBe(0);
 
@@ -467,14 +474,66 @@ test('기본 모드 뛰어 잡기: 루트 읽기는 누르면 건너뛰고, 노�
   expect(errors).toEqual([]);
 });
 
+test('루트 읽기: 끌어서 훑고 홀드를 눌러 손 순서를 정하면, 순서대로 잡을 때 계획대로 힘 보너스가 붙는다', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = watchErrors(page);
+  await open(page);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('play-grade-white'));
+  await expect.poll(async () => (await diag(page)).preview).toBe(true);
+  await expect(page.locator('#read-bar')).toBeVisible();
+  // 위로 끌면(손가락을 아래로) 카메라가 위로: 바닥 쪽이 화면 아래로 내려간다
+  const box = (await page.locator('#game-canvas').boundingBox())!;
+  await page.waitForTimeout(4200);
+  const y0 = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y;
+  await page.mouse.move(box.x + box.width / 2, box.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 350, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.wallScreenPos(0, 2)))!.y - y0).toBeGreaterThan(80);
+  // 다시 아래로 끌어 출발 자리로
+  await page.mouse.move(box.x + box.width / 2, box.y + 350);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 50, { steps: 6 });
+  await page.mouse.up();
+  // 닿는 홀드 두 개를 순서대로 눌러 계획한다
+  const reach = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.reachable());
+  const held = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.heldTop());
+  const first = reach.filter((h) => h.y > held + 0.1).sort((a, b) => a.y - b.y)[0];
+  expect(first).toBeTruthy();
+  const at = await canvasPoint(page, (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), first.id))!);
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('#read-count')).toHaveText('손 순서 1수');
+  // 한 번 더 누르면 뺀다, 다시 넣는다
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('#read-count')).toHaveText('손 순서 0수');
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('#read-count')).toHaveText('손 순서 1수');
+  expect((await diag(page)).elapsedMs).toBe(0);
+  await page.locator('#read-go').click();
+  await expect.poll(async () => (await diag(page)).preview).toBe(false);
+  await expect(page.locator('#hud-hint')).toContainText('계획 1수');
+  await expect(page.locator('#read-bar')).toBeHidden();
+  // 계획한 홀드를 잡으면 '계획대로'
+  const from = (await page.evaluate((n) => window.__THREE_GAME_TEST_HOOKS__!.limbScreenPos(n), first.hand === 0 ? 'handL' : 'handR'))!;
+  const to = (await page.evaluate((id) => window.__THREE_GAME_TEST_HOOKS__!.holdScreenPos(id), first.id))!;
+  const a = await canvasPoint(page, from);
+  const b = await canvasPoint(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 8 });
+  await page.waitForTimeout(500);
+  await page.mouse.up();
+  await expect.poll(async () => (await diag(page)).planHits, { timeout: 4000 }).toBe(1);
+  expect(errors).toEqual([]);
+});
+
 test('게임 중 홀드 설명: 작은 홀드를 처음 겨누면 설명이 뜨고, 일시정지 화면에 홀드 표가 있다', async ({ page }) => {
   test.setTimeout(90_000);
   const errors = watchErrors(page);
   await open(page);
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('play-grade-black'));
   await expect.poll(async () => (await diag(page)).preview).toBe(true);
-  const box = (await page.locator('#game-canvas').boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + 200);
+  await page.locator('#read-go').click();
   await expect.poll(async () => (await diag(page)).preview).toBe(false);
 
   // 작은 홀드가 손에 닿을 때까지 오른다

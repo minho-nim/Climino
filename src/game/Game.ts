@@ -60,7 +60,11 @@ interface Run {
   /** 이번 판에 일어난 일 횟수(시험·진단용) */
   counts: Partial<Record<ClimbEvent, number>>;
   /** 루트 읽기: 출발 전에 카메라가 꼭대기까지 훑고 내려온다(지난 시간, 꼭대기 높이). 시계는 멈춤 */
-  preview: { t: number; topY: number } | null;
+  preview: { t: number; topY: number; manual: number | null } | null;
+  /** 루트 읽기에서 정한 손 순서(홀드 id). planNext = 다음에 잡을 차례, planHits = 순서대로 잡은 수 */
+  plan: number[];
+  planNext: number;
+  planHits: number;
   /** 노란 점선(뛰어 잡기) 홀드 알림을 이번 판에 보여 줬는지 */
   dynoHinted: boolean;
   /** 이번 판에 설명을 띄운 홀드 종류(처음 만날 때 한 번만) */
@@ -165,6 +169,8 @@ export class Game {
   private editY = 3;
   private editNextId = 0;
   private drag: { id: number; startY: number; lastY: number; moved: boolean } | null = null;
+  /** 루트마다 마지막으로 정한 계획(다시 하기·다시 고를 때 그대로) */
+  private readonly plans = new Map<string, number[]>();
 
   private readonly canvas: HTMLCanvasElement;
 
@@ -264,7 +270,7 @@ export class Game {
     }
     // 기본은 발이 저절로 디딘다. 고급 모드에서만 발을 직접 놓는다
     const climb = new Climb(holds, { autoFeet: !this.settings().advanced });
-    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {}, preview: null, dynoHinted: false, tips: new Set() };
+    this.run = { kind, grade, climb, holds, wall, route, elapsedMs: 0, fallenFor: 0, counts: {}, preview: null, dynoHinted: false, tips: new Set(), plan: [], planNext: 0, planHits: 0 };
     this.cmdQueue = [];
     this.endGrip();
     this.snapCamera = true;
@@ -322,11 +328,13 @@ export class Game {
     this.beginRun(kind, grade, route);
     this.setScreen('play');
     const run = this.run!;
-    // 루트 읽기: 정해진 루트(도전·만들기)는 출발 전에 꼭대기까지 훑어본다. 다시 하기는 건너뜀
-    if (read && kind !== 'endless' && !this.reducedMotion) {
+    if (kind !== 'endless') run.plan = [...(this.plans.get(this.planKey(run)) ?? [])];
+    // 루트 읽기: 정해진 루트(도전·만들기)는 출발 전에 직접 훑어보고 손 순서를 정한다. 다시 하기는 건너뜀
+    if (read && kind !== 'endless') {
       const topY = Math.max(...run.holds().filter((h) => !h.off).map((h) => h.y));
-      run.preview = { t: 0, topY };
-      this.hint('루트 읽기 · 쉼 자리와 노란 점선을 찾아요 · 누르면 시작', PREVIEW_DUR);
+      // 움직임 줄이기 설정이면 저절로 훑지 않고 끌어서만 본다
+      run.preview = { t: 0, topY, manual: this.reducedMotion ? run.climb.pose.body.y : null };
+      this.hint('루트 읽기 · 끌어서 훑고, 홀드를 눌러 손 순서를 정해요', 600);
       return;
     }
     this.ruleHint(run);
@@ -348,13 +356,57 @@ export class Game {
   private endPreview(run: Run): void {
     if (!run.preview) return;
     run.preview = null;
-    this.ruleHint(run);
+    this.snapCamera = true;
+    this.plans.set(this.planKey(run), [...run.plan]);
+    if (run.plan.length) this.hint(`계획 ${run.plan.length}수 · 분홍 번호부터 순서대로 잡으면 힘을 아껴요`, 2.6);
+    else this.ruleHint(run);
+  }
+
+  private planKey(run: Run): string {
+    return run.grade ? `grade:${run.grade.id}` : `route:${run.holds().length}:${run.route?.creatorMs ?? 0}`;
+  }
+
+  /** 루트 읽기 중 누른 곳: 손으로 잡는 홀드면 계획에 넣거나 뺀다 */
+  private readTap(run: Run, p: Vec2): void {
+    const h = nearestHold(run.holds(), p.x, p.y, Math.max(0.3, 24 * this.worldPerPixel()), (x) => canHand(x) && !x.off);
+    if (!h) return;
+    const i = run.plan.indexOf(h.id);
+    if (i >= 0) run.plan.splice(i, 1);
+    else run.plan.push(h.id);
+    this.sfx.grab();
+  }
+
+  /** 홀드를 잡을 때: 계획한 다음 홀드면 '계획대로', 뒤의 계획 홀드로 건너뛰었으면 그 뒤부터 */
+  private planGrab(run: Run): void {
+    if (run.planNext >= run.plan.length) return;
+    const held = new Set([run.climb.hands[0]?.id, run.climb.hands[1]?.id]);
+    if (held.has(run.plan[run.planNext])) {
+      run.planNext += 1;
+      run.planHits += 1;
+      run.climb.stamina = Math.min(PHYS.staminaMax, run.climb.stamina + PHYS.planBonus);
+      if (run.planHits <= 2 || run.planNext === run.plan.length) this.hint(run.planNext === run.plan.length ? '계획 끝까지 읽은 대로!' : '계획대로! 힘을 조금 아꼈어요', 1.4);
+      const p = run.climb.pose;
+      this.world.puff((p.handL.x + p.handR.x) / 2, (p.handL.y + p.handR.y) / 2, 8, '#ff9ac8');
+      return;
+    }
+    for (let j = run.planNext + 1; j < run.plan.length; j += 1) if (held.has(run.plan[j])) run.planNext = j + 1;
+  }
+
+  private updatePlanMarks(run: Run): void {
+    const byId = new Map(run.holds().map((h) => [h.id, h] as const));
+    this.world.plan = run.plan.flatMap((id, i) => {
+      const h = byId.get(id);
+      if (!h) return [];
+      const state: 'next' | 'todo' | 'done' = run.preview ? 'todo' : i < run.planNext ? 'done' : i === run.planNext ? 'next' : 'todo';
+      return [{ x: h.x, y: h.y, n: i + 1, state }];
+    });
   }
 
   /** 루트 읽기 중 카메라가 볼 높이 */
   private previewY(run: Run): number {
     const p = run.preview!;
     const base = run.climb.pose.body.y;
+    if (p.manual !== null) return p.manual;
     const top = Math.max(base, p.topY - 1.4);
     const ease = (k: number) => k * k * (3 - 2 * k);
     let t = p.t - PREVIEW.hold;
@@ -394,6 +446,9 @@ export class Game {
     this.sfx.top();
     this.world.puff(run.climb.pose.body.x, run.climb.pose.body.y + 1, 24, '#f5c542');
     this.setScreen('clear');
+    const planEl = $('#clear-plan');
+    planEl.hidden = run.plan.length === 0;
+    planEl.textContent = run.planHits === run.plan.length ? `읽은 대로 ${run.plan.length}수 모두 성공!` : `계획대로 ${run.planHits}/${run.plan.length}수`;
     $('#clear-time').textContent = formatTime(run.elapsedMs);
     $('#copy-status').textContent = '';
     const shareBox = $('#share-box');
@@ -507,6 +562,7 @@ export class Game {
       focus = run.preview && this.screen === 'play' ? { x: 0, y: this.previewY(run) } : run.climb.pose.body;
       this.world.setClimber(run.climb.pose, run.climb.status === 'fallen');
       this.updateRings(run);
+      this.updatePlanMarks(run);
     }
     // 휴대폰: 아래쪽에 손 조종판(엄지가 등반가를 가리지 않게)
     // 고급 모드는 발 조종판 줄이 하나 더 있다
@@ -543,9 +599,9 @@ export class Game {
   private stepRun(run: Run, dt: number): void {
     if (run.preview) {
       // 루트 읽기: 몸은 제자리에서 자리 잡고, 시계는 가지 않는다
-      run.preview.t += dt;
+      // 저절로 한 번 꼭대기까지 훑은 뒤에는 출발을 누를 때까지 기다린다(끌어서 더 볼 수 있음)
+      run.preview.t = Math.min(PREVIEW_DUR, run.preview.t + dt);
       this.simulate(run, Math.min(dt, 0.1), null);
-      if (run.preview.t >= PREVIEW_DUR) this.endPreview(run);
       this.updateHud(run);
       return;
     }
@@ -582,6 +638,9 @@ export class Game {
     const p = run.climb.pose;
     for (const e of events) {
       run.counts[e] = (run.counts[e] ?? 0) + 1;
+      if (e === 'grab' || e === 'match' || e === 'catch') {
+        this.planGrab(run);
+      }
       if (e === 'grab' || e === 'match') {
         for (const h of run.climb.hands) this.holdTip(h);
         this.sfx.grab();
@@ -637,6 +696,12 @@ export class Game {
   }
 
   private updateHud(run: Run): void {
+    const bar = $('#read-bar');
+    if (bar.hidden !== !run.preview) bar.hidden = !run.preview;
+    if (run.preview) {
+      $('#read-count').textContent = `손 순서 ${run.plan.length}수`;
+      ($('#read-clear') as HTMLButtonElement).disabled = run.plan.length === 0;
+    }
     const h = Math.max(0, run.climb.height);
     const timed = run.kind !== 'endless';
     $('#hud-height').innerHTML = timed ? formatTime(run.elapsedMs) : `${h.toFixed(1)}<small>m</small>`;
@@ -697,6 +762,10 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       if (this.screen === 'play') {
         if (e.code === 'Escape' || e.code === 'KeyP') this.pause();
+        else if (this.run?.preview && (e.code === 'Space' || e.code === 'Enter')) {
+          e.preventDefault();
+          this.endPreview(this.run);
+        }
       } else if (this.screen === 'paused' && (e.code === 'Escape' || e.code === 'KeyP')) {
         this.resume();
       } else if ((this.screen === 'over' || this.screen === 'clear') && e.code === 'KeyR') {
@@ -735,7 +804,11 @@ export class Game {
         const dy = e.clientY - this.drag.lastY;
         if (Math.abs(e.clientY - this.drag.startY) > 10) this.drag.moved = true;
         if (this.drag.moved) {
-          this.editY = Math.max(3, Math.min(ROUTE.maxHeight, this.editY + dy * this.worldPerPixel()));
+          const pv = this.screen === 'play' ? this.run?.preview : null;
+          if (pv && this.run) {
+            const base = this.run.climb.pose.body.y;
+            pv.manual = Math.max(base, Math.min(pv.topY, (pv.manual ?? this.previewY(this.run)) + dy * this.worldPerPixel()));
+          } else this.editY = Math.max(3, Math.min(ROUTE.maxHeight, this.editY + dy * this.worldPerPixel()));
           this.drag.lastY = e.clientY;
         }
       }
@@ -745,7 +818,12 @@ export class Game {
       if (this.drag && this.drag.id === e.pointerId) {
         if (!this.drag.moved && e.type === 'pointerup') {
           const rect = c.getBoundingClientRect();
-          this.editTap(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+          const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          if (this.screen === 'play' && this.run?.preview) {
+            const p = this.world.pointOnWall(nx, ny);
+            if (p) this.readTap(this.run, p);
+          } else if (this.screen === 'edit') this.editTap(nx, ny);
         }
         this.drag = null;
       }
@@ -753,6 +831,12 @@ export class Game {
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('wheel', (e) => {
+      const pv = this.screen === 'play' ? this.run?.preview : null;
+      if (pv && this.run) {
+        e.preventDefault();
+        pv.manual = Math.max(this.run.climb.pose.body.y, Math.min(pv.topY, (pv.manual ?? this.previewY(this.run)) - e.deltaY * 0.01));
+        return;
+      }
       if (this.screen !== 'edit') return;
       e.preventDefault();
       this.editY = Math.max(3, Math.min(ROUTE.maxHeight, this.editY - e.deltaY * 0.01));
@@ -797,8 +881,9 @@ export class Game {
     const climb = run.climb;
     if (climb.status !== 'climbing') return;
     if (run.preview) {
-      // 루트 읽기 중 누르면 바로 출발(이 누름은 조작으로 쓰지 않음: 카메라가 아직 위에 있음)
-      this.endPreview(run);
+      // 루트 읽기: 끌면 벽을 훑고, 그냥 누르면 그 홀드를 계획에 넣거나 뺀다(뗄 때 판단)
+      this.canvas.setPointerCapture(e.pointerId);
+      this.drag = { id: e.pointerId, startY: e.clientY, lastY: e.clientY, moved: false };
       return;
     }
     if (climb.flight?.target) {
@@ -1242,6 +1327,12 @@ export class Game {
       if (this.challenge) this.startPlay('challenge', null, this.challenge);
     });
     $('#pause-button').addEventListener('click', () => this.pause());
+    $('#read-go').addEventListener('click', () => {
+      if (this.screen === 'play' && this.run?.preview) this.endPreview(this.run);
+    });
+    $('#read-clear').addEventListener('click', () => {
+      if (this.screen === 'play' && this.run?.preview) this.run.plan = [];
+    });
     $('#resume-button').addEventListener('click', () => this.resume());
     $('#pause-home').addEventListener('click', () => {
       // 중간에 나가도 그때까지 오른 높이는 기록에 남긴다
@@ -1491,6 +1582,7 @@ export class Game {
       airborne: c?.pose.airborne ?? false,
       busy: c?.busy ?? false,
       preview: !!this.run?.preview,
+      planHits: this.run?.planHits ?? 0,
       toApex: c?.flight ? c.flight.tApex - c.flight.t : null,
       feet: c ? c.feet.filter(Boolean).length : 0,
       hands: c ? c.hands.filter(Boolean).length : 0,

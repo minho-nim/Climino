@@ -26,6 +26,11 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
         </button>
         <p id="hud-hint" role="status"></p>
+        <div id="read-bar" hidden>
+          <span id="read-count">손 순서 0수</span>
+          <button id="read-clear" class="btn small ghost" type="button">지우기</button>
+          <button id="read-go" class="btn small primary" type="button">출발!</button>
+        </div>
       </section>
 
       <!-- 첫 화면 -->
@@ -138,6 +143,7 @@
           <h2 id="clear-title">루트 완등</h2>
           <p class="big-number" id="clear-time">00:00.0</p>
           <p id="clear-compare"></p>
+          <p id="clear-plan" hidden></p>
           <div id="share-box" hidden>
             <label for="share-link">친구에게 보낼 링크</label>
             <div class="share-row">

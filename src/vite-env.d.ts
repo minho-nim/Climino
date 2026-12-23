@@ -17,6 +17,7 @@ interface ThreeGameDiagnostics {
   busy: boolean;
   /** 루트 읽기 중(출발 전 카메라가 루트를 훑음) */
   preview: boolean;
+  planHits: number;
   /** 날아가는 중이면 꼭짓점까지 남은 시간(초, 지나면 음수), 아니면 null */
   toApex: number | null;
   /** 디딘 발 수, 잡은 손 수 */

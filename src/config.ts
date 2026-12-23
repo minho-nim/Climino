@@ -90,6 +90,7 @@ export const PHYS = {
   slingPull: 0.55, // 몸을 이만큼 당겼다 놓으면 가장 세게 뛴다(m)
   deadpoint: 0.08, // 꼭짓점 ±이 시간 안에 잡으면 완벽한 잡기(초): 흔들림이 거의 없다
   deadpointBonus: 6, // 완벽한 잡기 힘 보너스
+  planBonus: 3, // 루트 읽기에서 정한 순서대로 다음 홀드를 잡으면 힘 보너스(망설임 없이 잡아 힘을 아낌, 추정. 봇은 계획이 없어 영향 없음)
 } as const;
 
 export const ROUTE = {

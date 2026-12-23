@@ -1,6 +1,6 @@
 {
   "name": "climino",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "바위 첨탑을 오르는 3D 클라이밍 웹게임",
